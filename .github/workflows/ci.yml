@@ -41,6 +41,8 @@ jobs:
           go-version-file: go.mod
       - name: Tests on Windows (they parse every script with powershell.exe)
         run: go test ./...
+      - name: The events script on the real Security log (shows what it read, or why it skipped)
+        run: go test -v -count=1 -run 'TestWindowsScript' ./internal/events/
       - name: Build
         run: go build -o vigrix-agent.exe ./cmd/vigrix-agent
       - name: The checks on a real Windows Server
