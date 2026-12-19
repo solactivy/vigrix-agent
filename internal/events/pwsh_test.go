@@ -44,10 +44,11 @@ func TestWindowsScriptRuns(t *testing.T) {
 	h := host.Real{Timeout: 90 * time.Second}
 	st := &State{}
 	e := Env{Host: h, Family: "windows", Now: time.Now()}
-	if _, _, err := windows(ctx, e, st); err != nil {
+	_, admins, err := windows(ctx, e, st)
+	if err != nil {
 		t.Fatalf("first look: %v", err)
 	}
-	t.Logf("Security log ends at record %d; admins %v", st.WinRecord, st.Admins)
+	t.Logf("Security log ends at record %d; Administrators %v", st.WinRecord, admins)
 	if st.WinRecord == 0 {
 		t.Skip("the Security log could not be read here (not elevated?)")
 	}
