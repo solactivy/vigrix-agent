@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: gofmt, vet, tests
+        run: make test
+      - name: Tests on Linux, race detector on
+        run: go test -race ./...
+      - name: Builds for both CPUs
+        run: make dist VERSION=0.0.0
+      - name: The agent's own check runs on a real Linux machine
+        # Not root here: some checks skip. It must not fail or crash.
+        run: |
+          ./dist/vigrix-agent-linux-amd64 check | tee /tmp/check.json
+          grep -q '"id": "fw"' /tmp/check.json
+
+  windows:
+    # The Windows checks are tested with fixtures everywhere; here they meet a
+    # real Windows Server: every PowerShell script parses in Windows PowerShell
+    # 5.1, runs, and prints what the agent can read, and the agent works as a
+    # Windows service.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Tests on Windows (they parse every script with powershell.exe)
+        run: go test ./...
+      - name: Build
+        run: go build -o vigrix-agent.exe ./cmd/vigrix-agent
+      - name: The checks on a real Windows Server
+        shell: pwsh
+        run: |
+          ./vigrix-agent.exe check | Set-Content check.json
+          Get-Content check.json
+          $r = Get-Content check.json -Raw | ConvertFrom-Json
+          if ($r.checks.Count -ne 12) { throw "expected 12 checks, got $($r.checks.Count)" }
+          if ($r.software.Count -lt 1) { throw 'no software found' }
+          # A script whose output the agent can't read is our bug, whatever the machine.
+          $bad = @($r.checks | Where-Object { $_.detail -match 'PowerShell output|printed nothing|does not parse' })
+          if ($bad) { $bad | Format-List; throw 'the agent could not read a script''s output' }
+      - name: As a Windows service — starts, runs, stops
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:ProgramData 'Vigrix'
+          New-Item -ItemType Directory -Force $data | Out-Null
+          # Enrolled with a server that isn't there: the agent keeps running and retrying.
+          '{"server":"https://127.0.0.1:9","deviceId":"dev-ci","secret":"vgds_ci","kind":"server","remote":{}}' |
+            Set-Content -Encoding ascii (Join-Path $data 'agent.json')
+          $exe = (Resolve-Path ./vigrix-agent.exe).Path
+          New-Service -Name vigrix-agent -BinaryPathName ('"' + $exe + '" run') -StartupType Manual | Out-Null
+          Start-Service vigrix-agent
+          Start-Sleep -Seconds 20
+          $status = (Get-Service vigrix-agent).Status
+          Stop-Service vigrix-agent
+          (Get-Service vigrix-agent).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+          Get-Content (Join-Path $data 'agent.log')
+          sc.exe delete vigrix-agent
+          if ($status -ne 'Running') { throw "service was $status after 20 s" }
+          if (-not (Select-String -Path (Join-Path $data 'agent.log') -Pattern 'agent running' -Quiet)) { throw 'nothing logged' }

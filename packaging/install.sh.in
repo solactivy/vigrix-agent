@@ -1,0 +1,107 @@
+#!/bin/sh
+# Vigrix agent installer for Linux (systemd), version @VERSION@.
+#
+#   curl -fsSL @SERVER@/agent/install.sh | sudo sh -s -- --token vgen_… [--kind server|workstation]
+#   curl -fsSL @SERVER@/agent/install.sh | sudo sh -s -- --uninstall
+#
+# What it does, and nothing else:
+#   1. downloads vigrix-agent @VERSION@ for this CPU from GitHub Releases
+#   2. checks its SHA-256 against the sum written into THIS script (served from
+#      @SERVER@): a changed download is refused
+#   3. installs it to /usr/local/bin, enrolls this machine with the token,
+#      and starts the systemd service vigrix-agent
+# The agent is read-only: it runs checks and reports them; it opens no port
+# and takes no commands.
+set -eu
+
+VERSION="@VERSION@"
+SERVER="@SERVER@"
+RELEASES="https://github.com/solactivy/vigrix-agent/releases/download/v${VERSION}"
+SHA256_AMD64="@SHA256_AMD64@"
+SHA256_ARM64="@SHA256_ARM64@"
+
+BIN=/usr/local/bin/vigrix-agent
+UNIT=/etc/systemd/system/vigrix-agent.service
+
+say() { printf 'vigrix: %s\n' "$*"; }
+die() { printf 'vigrix: %s\n' "$*" >&2; exit 1; }
+
+TOKEN="${VIGRIX_TOKEN:-}"
+KIND=""
+UNINSTALL=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --token) TOKEN="${2:-}"; shift 2 ;;
+    --token=*) TOKEN="${1#*=}"; shift ;;
+    --kind) KIND="${2:-}"; shift 2 ;;
+    --kind=*) KIND="${1#*=}"; shift ;;
+    --server) SERVER="${2:-}"; shift 2 ;;
+    --server=*) SERVER="${1#*=}"; shift ;;
+    # Accepted for the commands Vigrix shows; this version does neither yet.
+    --monitor|--monitor=*|--active-response|--active-response=*)
+      case "$1" in *=on) say "${1%%=*}: not in this agent version yet — ignored" ;; esac
+      case "$1" in *=*) shift ;; *) shift 2 ;; esac ;;
+    --uninstall) UNINSTALL=1; shift ;;
+    -h|--help) sed -n '2,15p' "$0" 2>/dev/null || true; exit 0 ;;
+    *) die "unknown option: $1" ;;
+  esac
+done
+
+[ "$(id -u)" = 0 ] || die "run as root (sudo)"
+[ "$(uname -s)" = Linux ] || die "this installer is for Linux"
+command -v systemctl >/dev/null 2>&1 || die "systemd not found — on a Docker host, use the Docker command from Vigrix instead"
+
+if [ "$UNINSTALL" = 1 ]; then
+  systemctl disable --now vigrix-agent 2>/dev/null || true
+  [ -x "$BIN" ] && "$BIN" uninstall || true
+  rm -f "$UNIT" "$BIN"
+  systemctl daemon-reload
+  rm -rf /etc/vigrix /var/lib/vigrix
+  say "uninstalled"
+  exit 0
+fi
+
+[ -n "$TOKEN" ] || die "no token — copy the install command from Vigrix (Agents → Add a device)"
+case "$KIND" in ""|server|workstation) ;; *) die "--kind must be server or workstation" ;; esac
+
+case "$(uname -m)" in
+  x86_64|amd64) ARCH=amd64; WANT="$SHA256_AMD64" ;;
+  aarch64|arm64) ARCH=arm64; WANT="$SHA256_ARM64" ;;
+  *) die "unsupported CPU: $(uname -m) (amd64 and arm64 are supported)" ;;
+esac
+
+if command -v sha256sum >/dev/null 2>&1; then sha() { sha256sum "$1" | cut -d' ' -f1; }
+elif command -v shasum >/dev/null 2>&1; then sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+else die "sha256sum not found"; fi
+
+if command -v curl >/dev/null 2>&1; then fetch() { curl -fsSL --proto '=https' --tlsv1.2 -o "$2" "$1"; }
+elif command -v wget >/dev/null 2>&1; then fetch() { wget -q --https-only -O "$2" "$1"; }
+else die "curl or wget is needed"; fi
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT INT TERM
+
+say "downloading vigrix-agent ${VERSION} (${ARCH})"
+fetch "${RELEASES}/vigrix-agent-linux-${ARCH}" "$TMP/vigrix-agent" || die "download failed"
+GOT="$(sha "$TMP/vigrix-agent")"
+[ "$GOT" = "$WANT" ] || die "checksum mismatch — refusing to install (expected $WANT, got $GOT)"
+
+install -m 0755 -o root -g root "$TMP/vigrix-agent" "$BIN"
+
+# The token goes through the environment, not the command line (visible to other users).
+if [ -f /etc/vigrix/agent.json ]; then
+  say "already enrolled — enrolling again (same device in Vigrix, new key)"
+  VIGRIX_TOKEN="$TOKEN" "$BIN" enroll --server "$SERVER" ${KIND:+--kind "$KIND"} --force
+else
+  VIGRIX_TOKEN="$TOKEN" "$BIN" enroll --server "$SERVER" ${KIND:+--kind "$KIND"}
+fi
+
+cat > "$UNIT" <<'UNIT'
+@UNIT@
+UNIT
+chmod 0644 "$UNIT"
+systemctl daemon-reload
+systemctl enable vigrix-agent >/dev/null 2>&1
+systemctl restart vigrix-agent
+say "installed and running — this machine shows up in Vigrix within a minute"
+say "status: systemctl status vigrix-agent · logs: journalctl -u vigrix-agent · what it reports: sudo vigrix-agent check"

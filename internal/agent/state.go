@@ -1,0 +1,81 @@
+package agent
+
+import (
+	"encoding/json"
+	"os"
+	"time"
+
+	"github.com/solactivy/vigrix-agent/internal/checks"
+	"github.com/solactivy/vigrix-agent/internal/config"
+	"github.com/solactivy/vigrix-agent/internal/protocol"
+)
+
+// A public port is "expected" once it has been open this long (or was open
+// when the agent first looked). Until then the ports check warns about it.
+const (
+	learnAfter  = 24 * time.Hour
+	forgetAfter = 30 * 24 * time.Hour
+)
+
+// State is what the agent remembers between runs, in the state directory:
+// when each public port was first and last seen.
+type State struct {
+	Ports map[string]PortSeen `json:"ports"`
+}
+
+type PortSeen struct {
+	First time.Time `json:"first"`
+	Last  time.Time `json:"last"`
+}
+
+func loadState(path string) *State {
+	s := &State{}
+	if b, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(b, s) // a damaged file only costs the baseline: start over
+	}
+	return s
+}
+
+func (s *State) save(path string) error {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	return config.WriteFileAtomic(path, b)
+}
+
+// observe records the public ports of this run and answers the ports that
+// count as expected. The very first run takes everything open as expected:
+// the agent learns the machine as it found it (risky services still fail).
+func (s *State) observe(listening []protocol.ListeningPort, now time.Time) map[string]bool {
+	first := s.Ports == nil
+	if first {
+		s.Ports = map[string]PortSeen{}
+	}
+	for _, p := range listening {
+		if !p.Public {
+			continue
+		}
+		k := checks.PortKey(p)
+		seen, ok := s.Ports[k]
+		if !ok {
+			seen.First = now
+			if first {
+				seen.First = time.Time{} // expected from the start
+			}
+		}
+		seen.Last = now
+		s.Ports[k] = seen
+	}
+	expected := map[string]bool{}
+	for k, seen := range s.Ports {
+		if now.Sub(seen.Last) > forgetAfter {
+			delete(s.Ports, k)
+			continue
+		}
+		if now.Sub(seen.First) >= learnAfter {
+			expected[k] = true
+		}
+	}
+	return expected
+}

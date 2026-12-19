@@ -1,0 +1,139 @@
+# Vigrix agent installer for Windows, version @VERSION@.
+#
+#   In PowerShell, as administrator:
+#   irm @SERVER@/agent/install.ps1 | iex; Install-Vigrix -Token vgen_... [-Kind server|workstation]
+#   irm @SERVER@/agent/install.ps1 | iex; Uninstall-Vigrix
+#
+# What it does, and nothing else:
+#   1. downloads vigrix-agent @VERSION@ for this CPU from GitHub Releases
+#   2. checks its SHA-256 against the sum written into THIS script (served from
+#      @SERVER@): a changed download is refused
+#   3. installs it to C:\Program Files\Vigrix, enrolls this machine with the
+#      token, and starts the Windows service vigrix-agent (as SYSTEM)
+# The agent is read-only: it runs checks and reports them; it opens no port
+# and takes no commands. Its settings and log are in C:\ProgramData\Vigrix,
+# readable by SYSTEM and Administrators only.
+
+$VigrixVersion = '@VERSION@'
+$VigrixServer = '@SERVER@'
+$VigrixReleases = "https://github.com/solactivy/vigrix-agent/releases/download/v$VigrixVersion"
+$VigrixSha256 = @{ amd64 = '@SHA256_AMD64@'; arm64 = '@SHA256_ARM64@' }
+
+# Owner Administrators; SYSTEM and Administrators only; nothing inherited from
+# ProgramData (where every user may read).
+$VigrixDataSddl = 'O:BAG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
+
+function Get-VigrixPaths {
+  $pf = $env:ProgramW6432
+  if (-not $pf) { $pf = $env:ProgramFiles }
+  $dir = Join-Path $pf 'Vigrix'
+  $data = Join-Path $env:ProgramData 'Vigrix'
+  [pscustomobject]@{ Dir = $dir; Exe = (Join-Path $dir 'vigrix-agent.exe'); Data = $data; Config = (Join-Path $data 'agent.json') }
+}
+
+function Assert-VigrixAdmin {
+  $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+  if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run PowerShell as administrator (right-click, Run as administrator).'
+  }
+}
+
+function Stop-VigrixService {
+  $svc = Get-Service -Name 'vigrix-agent' -ErrorAction SilentlyContinue
+  if ($svc -and $svc.Status -ne 'Stopped') {
+    Stop-Service -Name 'vigrix-agent' -Force
+    $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+  }
+  $svc
+}
+
+function Install-Vigrix {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory = $true)][string]$Token,
+    [ValidateSet('', 'server', 'workstation')][string]$Kind = '',
+    [string]$Server = $VigrixServer,
+    # Accepted for the commands Vigrix shows; this version does neither yet.
+    [string]$Monitor = '',
+    [string]$ActiveResponse = ''
+  )
+  $ErrorActionPreference = 'Stop'
+  Assert-VigrixAdmin
+  if (-not [Environment]::Is64BitOperatingSystem) { throw 'The Vigrix agent needs 64-bit Windows.' }
+  if ($Token -notmatch '^vgen_\S+$') { throw 'That is not an enrollment token: copy the install command from Vigrix (Agents, Add a device).' }
+  if ($Monitor -eq 'on') { Write-Host 'vigrix: -Monitor: not in this agent version yet - ignored' }
+  if ($ActiveResponse -eq 'on') { Write-Host 'vigrix: -ActiveResponse: not in this agent version yet - ignored' }
+  $arch = 'amd64'
+  if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { $arch = 'arm64' }
+  $p = Get-VigrixPaths
+
+  # Download into the agent's own folder under Program Files (administrators
+  # only), check, then put it in place.
+  New-Item -ItemType Directory -Force -Path $p.Dir | Out-Null
+  $download = $p.Exe + '.download'
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  Write-Host "vigrix: downloading vigrix-agent $VigrixVersion ($arch)"
+  $progress = $ProgressPreference
+  $ProgressPreference = 'SilentlyContinue'
+  try { Invoke-WebRequest -UseBasicParsing -Uri "$VigrixReleases/vigrix-agent-windows-$arch.exe" -OutFile $download }
+  finally { $ProgressPreference = $progress }
+  $got = (Get-FileHash -Algorithm SHA256 -Path $download).Hash.ToLowerInvariant()
+  if ($got -ne $VigrixSha256[$arch]) {
+    Remove-Item -Force $download
+    throw "Checksum mismatch - refusing to install (expected $($VigrixSha256[$arch]), got $got)."
+  }
+  $svc = Stop-VigrixService
+  Move-Item -Force -Path $download -Destination $p.Exe
+
+  New-Item -ItemType Directory -Force -Path $p.Data | Out-Null
+  $acl = New-Object System.Security.AccessControl.DirectorySecurity
+  $acl.SetSecurityDescriptorSddlForm($VigrixDataSddl)
+  Set-Acl -Path $p.Data -AclObject $acl
+
+  # The token goes through the environment, not the command line (visible to other users).
+  $enroll = @('enroll', '--server', $Server)
+  if ($Kind) { $enroll += @('--kind', $Kind) }
+  if (Test-Path $p.Config) {
+    Write-Host 'vigrix: already enrolled - enrolling again (same device in Vigrix, new key)'
+    $enroll += '--force'
+  }
+  $env:VIGRIX_TOKEN = $Token
+  $ErrorActionPreference = 'Continue'
+  try { & $p.Exe @enroll; $code = $LASTEXITCODE }
+  finally { Remove-Item Env:\VIGRIX_TOKEN -ErrorAction SilentlyContinue; $ErrorActionPreference = 'Stop' }
+  if ($code -ne 0) { throw "Enrollment failed (exit $code) - see the message above." }
+
+  $bin = '"' + $p.Exe + '" run'
+  if ($svc) {
+    Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\vigrix-agent' -Name ImagePath -Value $bin
+    Set-Service -Name 'vigrix-agent' -StartupType Automatic
+  } else {
+    New-Service -Name 'vigrix-agent' -BinaryPathName $bin -DisplayName 'Vigrix Agent' -StartupType Automatic `
+      -Description 'Read-only security checks for Vigrix. Opens no port, takes no commands.' | Out-Null
+  }
+  # Restart after a crash: 1 min, 1 min, then every 5 min. A clean stop with an
+  # error (exit 3: Vigrix no longer knows this device) is not restarted.
+  & sc.exe failure vigrix-agent reset= 86400 actions= restart/60000/restart/60000/restart/300000 | Out-Null
+  Start-Service -Name 'vigrix-agent'
+  (Get-Service -Name 'vigrix-agent').WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+  Write-Host 'vigrix: installed and running - this machine shows up in Vigrix within a minute'
+  Write-Host ('vigrix: status: Get-Service vigrix-agent - log: ' + (Join-Path $p.Data 'agent.log') + " - what it reports: & '" + $p.Exe + "' check")
+}
+
+function Uninstall-Vigrix {
+  [CmdletBinding()]
+  param()
+  $ErrorActionPreference = 'Stop'
+  Assert-VigrixAdmin
+  $p = Get-VigrixPaths
+  $svc = Stop-VigrixService
+  if (Test-Path $p.Exe) {
+    # Tell Vigrix; the device stays there until removed if this fails.
+    $ErrorActionPreference = 'Continue'
+    & $p.Exe uninstall
+    $ErrorActionPreference = 'Stop'
+  }
+  if ($svc) { & sc.exe delete vigrix-agent | Out-Null }
+  foreach ($d in @($p.Dir, $p.Data)) { if (Test-Path $d) { Remove-Item -Recurse -Force $d } }
+  Write-Host 'vigrix: uninstalled'
+}
