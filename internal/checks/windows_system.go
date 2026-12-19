@@ -173,10 +173,10 @@ func WinSMB1(ctx context.Context, e *Env) protocol.CheckResult {
 
 // ── local administrators ────────────────────────────────────────────────────
 
-// Members of the local Administrators group (by its SID: the name is
+// WinAdminsScript: members of the local Administrators group (by its SID: the name is
 // translated). Get-LocalGroupMember fails on some machines (members whose
 // account no longer resolves); the old ADSI interface still answers there.
-const winAdminsScript = `
+const WinAdminsScript = `
 $sid = 'S-1-5-32-544'
 $r = [ordered]@{ source = 'Get-LocalGroupMember'; members = @() }
 try {
@@ -216,7 +216,7 @@ func WinAdmins(ctx context.Context, e *Env) protocol.CheckResult {
 			Kind string `json:"kind"`
 		}] `json:"members"`
 	}
-	if r, ok := ps(ctx, e, winAdminsScript, &j); !ok {
+	if r, ok := ps(ctx, e, WinAdminsScript, &j); !ok {
 		return r
 	}
 	var names, broad []string

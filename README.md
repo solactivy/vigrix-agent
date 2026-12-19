@@ -10,8 +10,9 @@ become findings there, with fix steps.
   `nft list ruleset`, `apt-get -s`). On Windows each check is one short PowerShell script made of
   read-only cmdlets and registry reads (`internal/checks/windows*.go`). It never changes the
   machine.
-- **No file contents leave the device**, only check results, the list of listening ports, and
-  installed program names and versions.
+- **No file contents leave the device**, only check results, the list of listening ports,
+  installed program names and versions, and the events below (who signed in or tried to, from
+  which address; who joined or left an admin group). Never a password, never a log file.
 - **Dependencies:** the Linux binary is Go's standard library only. The Windows binary adds
   `golang.org/x/sys` (from the Go team) to run as a Windows service, to tell whether it runs elevated,
   and to lock its own folder with an ACL.
@@ -55,6 +56,21 @@ says why. It never guesses. Titles, severities and fix advice live in the backen
 
 `sudo vigrix-agent check`, or `vigrix-agent.exe check` in an administrator PowerShell, prints
 exactly what would be reported and sends nothing.
+
+## What it watches (events, every minute)
+
+`internal/events`, sent to `POST /api/agent/v1/events`; the backend's alert rules decide what is
+unusual (`src/services/agentEvents.ts`).
+
+| Event | Linux | Windows |
+|---|---|---|
+| Failed sign-ins, summed per address | sshd in journald (`journalctl`, after its cursor); without journalctl (also in the container) `/var/log/auth.log` or `/var/log/secure`, followed from where it stopped | Security log, event 4625 with a remote address (logon type 3 network / 10 Remote Desktop) |
+| Successful remote sign-ins | sshd "Accepted …" | Security log, event 4624, logon type 10 (Remote Desktop) |
+| Admin group changes | members of `sudo`, `wheel`, `admin`, and accounts with user id 0, compared with the last look | members of Administrators (by SID), compared with the last look |
+
+The first look only learns where the logs end and who the admins are: no history is sent.
+Unsent events wait in the state file (at most 500) until Vigrix answers.
+
 
 ## Install
 

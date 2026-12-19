@@ -15,6 +15,7 @@ import (
 	"github.com/solactivy/vigrix-agent/internal/checks"
 	"github.com/solactivy/vigrix-agent/internal/client"
 	"github.com/solactivy/vigrix-agent/internal/config"
+	"github.com/solactivy/vigrix-agent/internal/events"
 	"github.com/solactivy/vigrix-agent/internal/host"
 	"github.com/solactivy/vigrix-agent/internal/inventory"
 	"github.com/solactivy/vigrix-agent/internal/protocol"
@@ -174,6 +175,7 @@ func (a *Agent) Run(ctx context.Context) error {
 
 	nextHeartbeat := time.Now()
 	nextReport := time.Now()
+	nextEvents := time.Now()
 	for {
 		now := time.Now()
 		if !now.Before(nextHeartbeat) {
@@ -209,14 +211,59 @@ func (a *Agent) Run(ctx context.Context) error {
 				nextReport = now.Add(interval)
 			}
 		}
+		if !now.Before(nextEvents) {
+			if err := a.sendEvents(ctx, cl, st, now); errors.Is(err, client.ErrUnknownDevice) {
+				return err
+			}
+			nextEvents = now.Add(clamp(a.Config.Remote.EventsEverySeconds, 30, 600, 60) * time.Second)
+		}
 		wait := time.Until(nextHeartbeat)
-		if r := time.Until(nextReport); r < wait {
-			wait = r
+		for _, t := range []time.Time{nextReport, nextEvents} {
+			if r := time.Until(t); r < wait {
+				wait = r
+			}
 		}
 		if !sleep(ctx, wait) {
 			return nil
 		}
 	}
+}
+
+// sendEvents: one look at the machine (events.Collect), then everything
+// undelivered goes to Vigrix. What the backend could not take waits in the
+// state file for the next minute.
+func (a *Agent) sendEvents(ctx context.Context, cl *client.Client, st *State, now time.Time) error {
+	st.queue(events.Collect(ctx, events.Env{Host: a.Machine.Host, Family: a.Machine.family(), Now: now}, &st.Events))
+	var err error
+	if len(st.Pending) > 0 {
+		var res protocol.EventsResponse
+		res, err = cl.Events(ctx, protocol.EventsRequest{Events: st.Pending})
+		switch {
+		case errors.Is(err, client.ErrUnknownDevice):
+			return err
+		case refused(err):
+			// The backend will never take this batch (a bug on one side): sending it again would block every later one.
+			slog.Warn("Vigrix refused the events, dropping them", "events", len(st.Pending), "err", err)
+			st.Pending = nil
+		case err != nil:
+			slog.Warn("events not delivered, kept for the next try", "events", len(st.Pending), "err", err)
+		default:
+			if res.Alerts > 0 {
+				slog.Info("events reported", "events", len(st.Pending), "alerts", res.Alerts)
+			}
+			st.Pending = nil
+		}
+	}
+	if serr := st.save(a.StatePath); serr != nil {
+		slog.Warn("could not store where the event sources stopped", "err", serr)
+	}
+	return err
+}
+
+// refused: a 4xx answer that a retry won't change (not 408 or 429).
+func refused(err error) bool {
+	var e *client.APIError
+	return errors.As(err, &e) && e.Status >= 400 && e.Status < 500 && e.Status != 408 && e.Status != 429
 }
 
 func sleep(ctx context.Context, d time.Duration) bool {

@@ -154,3 +154,64 @@ func TestRun(t *testing.T) {
 		t.Fatalf("Run after removal = %v, want ErrUnknownDevice", err)
 	}
 }
+
+func TestSendEvents(t *testing.T) {
+	var mu sync.Mutex
+	status := 500
+	var got []protocol.Event
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path != "/api/agent/v1/events" {
+			w.WriteHeader(404)
+			return
+		}
+		var req protocol.EventsRequest
+		json.NewDecoder(r.Body).Decode(&req)
+		w.WriteHeader(status)
+		if status == 200 {
+			got = req.Events
+			w.Write([]byte(`{"accepted":1,"alerts":1}`))
+		} else {
+			w.Write([]byte(`{"error":"x","message":"no"}`))
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	fake := &host.Fake{Files: map[string]string{"/etc/passwd": "root:x:0:0::/root:/bin/sh\n", "/etc/group": "sudo:x:27:alice\n"}}
+	a := &Agent{Machine: Machine{Host: fake}, Config: &config.Config{Server: srv.URL, Secret: "vgds_s"}, StatePath: filepath.Join(dir, "state.json")}
+	cl := client.New(srv.URL, "vgds_s")
+	st := &State{}
+	ctx := context.Background()
+
+	// First look: learns the admins, sends nothing.
+	if err := a.sendEvents(ctx, cl, st, time.Now()); err != nil || len(st.Pending) != 0 || !st.Events.AdminsLearned {
+		t.Fatalf("first look: %v %+v", err, st)
+	}
+	// Vigrix is down: the event waits, also across a restart (state file).
+	fake.Files["/etc/group"] = "sudo:x:27:alice,mallory\n"
+	a.sendEvents(ctx, cl, st, time.Now())
+	if len(st.Pending) != 1 || loadState(a.StatePath).Pending[0].User != "mallory" {
+		t.Fatalf("not kept: %+v", st.Pending)
+	}
+	// Back: delivered, queue empty.
+	mu.Lock()
+	status = 200
+	mu.Unlock()
+	if err := a.sendEvents(ctx, cl, st, time.Now()); err != nil || len(st.Pending) != 0 {
+		t.Fatalf("not delivered: %v %+v", err, st.Pending)
+	}
+	if len(got) != 1 || got[0].Type != protocol.AdminAdded || got[0].Group != "sudo" {
+		t.Fatalf("sent %+v", got)
+	}
+	// Refused for good (400): dropped, so later batches are not blocked.
+	mu.Lock()
+	status = 400
+	mu.Unlock()
+	fake.Files["/etc/group"] = "sudo:x:27:alice\n"
+	a.sendEvents(ctx, cl, st, time.Now())
+	if len(st.Pending) != 0 {
+		t.Fatalf("refused batch kept: %+v", st.Pending)
+	}
+}

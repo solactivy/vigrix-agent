@@ -7,6 +7,7 @@ import (
 
 	"github.com/solactivy/vigrix-agent/internal/checks"
 	"github.com/solactivy/vigrix-agent/internal/config"
+	"github.com/solactivy/vigrix-agent/internal/events"
 	"github.com/solactivy/vigrix-agent/internal/protocol"
 )
 
@@ -18,9 +19,19 @@ const (
 )
 
 // State is what the agent remembers between runs, in the state directory:
-// when each public port was first and last seen.
+// when each public port was first and last seen, where each event source
+// stopped, and events not yet delivered.
 type State struct {
-	Ports map[string]PortSeen `json:"ports"`
+	Ports  map[string]PortSeen `json:"ports"`
+	Events events.State        `json:"events"`
+	// Pending: events the backend has not accepted yet (it was unreachable).
+	Pending []protocol.Event `json:"pending,omitempty"`
+}
+
+// queue adds a look's events to the undelivered ones, keeping the batch
+// under the backend's limit.
+func (s *State) queue(ev []protocol.Event) {
+	s.Pending = events.Cap(append(s.Pending, ev...))
 }
 
 type PortSeen struct {

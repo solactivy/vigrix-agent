@@ -78,6 +78,13 @@ func (c *Client) Report(ctx context.Context, r protocol.ChecksRequest) (protocol
 	return out, err
 }
 
+// Events sends what happened since the last batch.
+func (c *Client) Events(ctx context.Context, r protocol.EventsRequest) (protocol.EventsResponse, error) {
+	var out protocol.EventsResponse
+	err := c.do(ctx, http.MethodPost, "/events", r, &out)
+	return out, err
+}
+
 // Unenroll tells Vigrix the agent is being uninstalled: the secret stops working.
 func (c *Client) Unenroll(ctx context.Context) error {
 	return c.do(ctx, http.MethodDelete, "/self", nil, nil)

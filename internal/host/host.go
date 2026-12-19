@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -31,6 +32,9 @@ type Host interface {
 	Readlink(path string) (string, error)
 	Stat(path string) (fs.FileInfo, error)
 	Glob(pattern string) ([]string, error)
+	// ReadFrom reads at most max bytes of a file from offset off: a log is
+	// followed from where the agent stopped, never read whole.
+	ReadFrom(path string, off int64, max int) ([]byte, error)
 	// Run a command and return its standard output. A non-zero exit is an
 	// error that still carries the output (some tools exit 1 to say "found").
 	Run(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -55,6 +59,18 @@ func (h Real) ReadFile(p string) ([]byte, error)       { return os.ReadFile(h.pa
 func (h Real) ReadDir(p string) ([]fs.DirEntry, error) { return os.ReadDir(h.path(p)) }
 func (h Real) Readlink(p string) (string, error)       { return os.Readlink(h.path(p)) }
 func (h Real) Stat(p string) (fs.FileInfo, error)      { return os.Stat(h.path(p)) }
+
+func (h Real) ReadFrom(p string, off int64, max int) ([]byte, error) {
+	f, err := os.Open(h.path(p))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if _, err := f.Seek(off, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(io.LimitReader(f, int64(max)))
+}
 
 func (h Real) Glob(pattern string) ([]string, error) {
 	m, err := filepath.Glob(h.path(pattern))

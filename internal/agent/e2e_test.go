@@ -9,6 +9,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/solactivy/vigrix-agent/internal/checks"
 	"github.com/solactivy/vigrix-agent/internal/client"
+	"github.com/solactivy/vigrix-agent/internal/events"
 	"github.com/solactivy/vigrix-agent/internal/host"
 	"github.com/solactivy/vigrix-agent/internal/inventory"
 	"github.com/solactivy/vigrix-agent/internal/protocol"
@@ -121,4 +123,75 @@ func runE2E(t *testing.T, m Machine, wantOpened, wantRisk int) {
 	if _, err := cl.Heartbeat(ctx, protocol.HeartbeatRequest{Version: version.Version}); err != client.ErrUnknownDevice {
 		t.Fatalf("after unenroll: %v, want ErrUnknownDevice", err)
 	}
+}
+
+// Events end to end: a server's auth log shows password guessing and then a
+// sign-in from the guessing address, sudo gains a member, and a new port
+// opens. The backend must answer with alerts (on a plan with r-admin-added:
+// three from the events; Free: two). Set VIGRIX_E2E_EVENT_ALERTS to the
+// expected number.
+func TestE2EEvents(t *testing.T) {
+	server, token := os.Getenv("VIGRIX_E2E_SERVER"), os.Getenv("VIGRIX_E2E_TOKEN")
+	if server == "" || token == "" {
+		t.Skip("set VIGRIX_E2E_SERVER and VIGRIX_E2E_TOKEN")
+	}
+	want := 3
+	if v := os.Getenv("VIGRIX_E2E_EVENT_ALERTS"); v != "" {
+		fmt.Sscan(v, &want)
+	}
+	version.Version = "0.3.0"
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	h := ubuntuServer()
+	h.Files["/etc/machine-id"] = "e2e1e2e1e2e1e2e1e2e1e2e1e2e1e2e1\n"
+	h.Files["/etc/hostname"] = "srv-e2e-events\n"
+	h.Files["/var/log/auth.log"] = "Dec 19 08:00:00 srv sshd[1]: Server listening on 0.0.0.0 port 22.\n"
+	m := Machine{Host: h}
+	dir := t.TempDir()
+	cfg, err := Enroll(ctx, m, server, token, "server", filepath.Join(dir, "agent.json"))
+	if err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
+	cl := client.New(server, cfg.Secret)
+	a := &Agent{Machine: m, Config: cfg, StatePath: filepath.Join(dir, "state.json")}
+	st := loadState(a.StatePath)
+
+	// First report: the port baseline. First look: where the log ends, who the admins are.
+	if _, err := cl.Report(ctx, Collect(ctx, m, cfg.Kind, st, time.Now())); err != nil {
+		t.Fatalf("report: %v", err)
+	}
+	if err := a.sendEvents(ctx, cl, st, time.Now()); err != nil {
+		t.Fatalf("first look: %v", err)
+	}
+
+	now := time.Now()
+	stampAt := func(d time.Duration) string { return now.Add(d).Format("Jan _2 15:04:05") }
+	log := h.Files["/var/log/auth.log"]
+	for i := 0; i < 14; i++ {
+		log += fmt.Sprintf("%s srv-e2e-events sshd[%d]: Failed password for root from 203.0.113.99 port %d ssh2\n", stampAt(time.Duration(i-60)*time.Second), 100+i, 40000+i)
+	}
+	log += fmt.Sprintf("%s srv-e2e-events sshd[200]: Accepted password for root from 203.0.113.99 port 41000 ssh2\n", stampAt(-5*time.Second))
+	h.Files["/var/log/auth.log"] = log
+	h.Files["/etc/group"] = "sudo:x:27:ops,backdoor\n"
+
+	sent := len(st.Pending)
+	evs := events.Collect(ctx, events.Env{Host: h, Family: "linux", Now: time.Now()}, &st.Events)
+	for _, e := range evs {
+		t.Logf("  event %+v", e)
+	}
+	res, err := cl.Events(ctx, protocol.EventsRequest{Events: evs})
+	if err != nil {
+		t.Fatalf("events: %v", err)
+	}
+	t.Logf("backend: %+v (pending before %d)", res, sent)
+	if res.Accepted != 3 || res.Alerts != want {
+		t.Fatalf("want 3 accepted and %d alerts, got %+v", want, res)
+	}
+
+	// A new public port on the server: r-new-port (no answer field for it — the backend log and the web app show it).
+	h.Files["/proc/net/tcp"] += "   2: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 300 1 0 100 0 0 10 0\n"
+	if _, err := cl.Report(ctx, Collect(ctx, m, cfg.Kind, st, time.Now())); err != nil {
+		t.Fatalf("report with a new port: %v", err)
+	}
+	t.Logf("device %s left enrolled: look at its alerts in the backend", cfg.DeviceID)
 }

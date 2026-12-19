@@ -146,16 +146,16 @@ func TestWinSMB1(t *testing.T) {
 func TestWinAdmins(t *testing.T) {
 	ws := "workstation"
 	two := `{"source":"Get-LocalGroupMember","members":[{"name":"WS-ANNA\\Administrator","sid":"S-1-5-21-1-2-3-500","kind":"User"},{"name":"AzureAD\\Anna","sid":"S-1-12-1-9-9","kind":"User"}]}`
-	expect(t, "two", WinAdmins(ctx, winEnv(ps1(winAdminsScript, two), ws)), protocol.Pass, `Administrators: WS-ANNA\Administrator, AzureAD\Anna`)
+	expect(t, "two", WinAdmins(ctx, winEnv(ps1(WinAdminsScript, two), ws)), protocol.Pass, `Administrators: WS-ANNA\Administrator, AzureAD\Anna`)
 	everyone := `{"source":"ADSI","members":[{"name":"Everyone","sid":"S-1-1-0","kind":"Group"}]}`
-	expect(t, "everyone", WinAdmins(ctx, winEnv(ps1(winAdminsScript, everyone), ws)), protocol.Fail, "Everyone is in the Administrators group")
+	expect(t, "everyone", WinAdmins(ctx, winEnv(ps1(WinAdminsScript, everyone), ws)), protocol.Fail, "Everyone is in the Administrators group")
 	domainUsers := `{"source":"Get-LocalGroupMember","members":{"name":"CORP\\Domain Users","sid":"S-1-5-21-7-8-9-513","kind":"Group"}}`
-	expect(t, "domain users", WinAdmins(ctx, winEnv(ps1(winAdminsScript, domainUsers), ws)), protocol.Fail, `CORP\Domain Users is in`)
+	expect(t, "domain users", WinAdmins(ctx, winEnv(ps1(WinAdminsScript, domainUsers), ws)), protocol.Fail, `CORP\Domain Users is in`)
 	var m []string
 	for i := range 6 {
 		m = append(m, `{"name":"u`+string(rune('a'+i))+`","sid":"S-1-5-21-1-2-3-100`+string(rune('0'+i))+`","kind":"User"}`)
 	}
-	expect(t, "many", WinAdmins(ctx, winEnv(ps1(winAdminsScript, `{"members":[`+strings.Join(m, ",")+`]}`), ws)), protocol.Warn, "6 members")
+	expect(t, "many", WinAdmins(ctx, winEnv(ps1(WinAdminsScript, `{"members":[`+strings.Join(m, ",")+`]}`), ws)), protocol.Warn, "6 members")
 	e := winEnv(&host.Fake{}, "server")
 	e.Win.ProductType = 2
 	expect(t, "domain controller", WinAdmins(ctx, e), protocol.Skipped, "domain controller")

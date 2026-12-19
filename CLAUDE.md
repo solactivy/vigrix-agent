@@ -2,7 +2,7 @@
 
 Go. Linux and Windows. The backend is `../Vigrix-Backend` (agent API
 `/api/agent/v1`), the web app `../Vigrix`. Plan: vigrix-backend
-`docs/agent-v1-plan.md` (phases 2 and 3).
+`docs/agent-v1-plan.md` (phases 2, 3 and 5).
 
 **Dependencies:** it runs as root / SYSTEM on customer machines, so every
 dependency is code we ship there. The Linux build is the standard library only
@@ -35,6 +35,11 @@ go test -tags e2e ./internal/agent/ -run E2E -v   # needs VIGRIX_E2E_SERVER + VI
   (`src/services/agentChecks.ts`) — that is where title, severity and advice
   live. When a check can't tell, it reports `skipped` with the reason; never a
   guess. Details are plain sentences a non-expert understands, ≤ 500 chars.
+- **Events** (`internal/events`, every `eventsEverySeconds`): sshd sign-ins
+  (journald cursor, else the auth log by offset), the Windows Security log by
+  record id (ONE PowerShell run per look, which also reads Administrators),
+  admin group diffs. Where each source stopped lives in `State.Events`; the
+  first look only learns. Unsent events: `State.Pending` (≤ 500, `events.Cap`).
 - **Protocol** (`internal/protocol`) mirrors the backend's `src/types/agent.ts`.
   Lists are never JSON null (the backend refuses null); stay under its limits
   (200 checks, 2000 packages, 500 ports).

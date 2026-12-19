@@ -34,7 +34,7 @@ func Windows() []Check {
 func WindowsScripts() map[string]string {
 	return map[string]string{
 		"fw": winFirewallScript, "edr": winDefenderScript, "upd": winUpdateScript, "os-esu": winESUScript,
-		"rdp": winRDPScript, "smb1": winSMB1Script, "admins": winAdminsScript, "disk": winDiskScript,
+		"rdp": winRDPScript, "smb1": winSMB1Script, "admins": WinAdminsScript, "disk": winDiskScript,
 		"boot": winBootScript, "lock": winLockScript,
 	}
 }

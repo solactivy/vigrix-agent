@@ -20,6 +20,8 @@ type EnrollRequest struct {
 type Config struct {
 	HeartbeatSeconds   int `json:"heartbeatSeconds"`
 	ChecksEveryMinutes int `json:"checksEveryMinutes"`
+	// EventsEverySeconds: how often to send events (0: the default, a minute).
+	EventsEverySeconds int `json:"eventsEverySeconds,omitempty"`
 }
 
 type EnrollResponse struct {
@@ -85,10 +87,45 @@ type ChecksResponse struct {
 	Risk     int `json:"risk"`
 }
 
+// Event kinds (POST /events).
+const (
+	LoginFailed  = "login-failed"
+	Login        = "login"
+	AdminAdded   = "admin-added"
+	AdminRemoved = "admin-removed"
+)
+
+// Event is one thing that happened. Which fields are set depends on Type:
+// login-failed (Source, Count, Users, Service, At..Last), login (User,
+// Source, Service, Method), admin-added / admin-removed (User, Group).
+type Event struct {
+	Type    string   `json:"type"`
+	At      string   `json:"at"`
+	Last    string   `json:"last,omitempty"`
+	Count   int      `json:"count,omitempty"`
+	Service string   `json:"service,omitempty"` // ssh | rdp | network
+	Source  string   `json:"source,omitempty"`
+	User    string   `json:"user,omitempty"`
+	Users   []string `json:"users,omitempty"`
+	Method  string   `json:"method,omitempty"`
+	Group   string   `json:"group,omitempty"`
+}
+
+// EventsRequest is POST /events: what happened since the last batch.
+type EventsRequest struct {
+	Events []Event `json:"events"`
+}
+
+type EventsResponse struct {
+	Accepted int `json:"accepted"`
+	Alerts   int `json:"alerts"`
+}
+
 // Backend limits (parseChecks in the backend): longer lists are refused.
 const (
 	MaxChecks    = 200
 	MaxSoftware  = 2000
 	MaxListening = 500
 	MaxDetail    = 500
+	MaxEvents    = 500
 )

@@ -47,6 +47,18 @@ func (f *Fake) ReadFile(p string) ([]byte, error) {
 	return nil, &fs.PathError{Op: "open", Path: p, Err: fs.ErrNotExist}
 }
 
+func (f *Fake) ReadFrom(p string, off int64, max int) ([]byte, error) {
+	c, ok := f.Files[p]
+	if !ok {
+		return nil, &fs.PathError{Op: "open", Path: p, Err: fs.ErrNotExist}
+	}
+	if off > int64(len(c)) {
+		off = int64(len(c))
+	}
+	end := min(int64(len(c)), off+int64(max))
+	return []byte(c[off:end]), nil
+}
+
 func (f *Fake) ReadDir(p string) ([]fs.DirEntry, error) { return fs.ReadDir(f.fs(), rel(p)) }
 func (f *Fake) Stat(p string) (fs.FileInfo, error)      { return fs.Stat(f.fs(), rel(p)) }
 
