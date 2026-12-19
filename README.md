@@ -52,7 +52,7 @@ become findings there, with fix steps.
 | `boot` Secure Boot | off, on a workstation | As on Linux |
 | `lock` Screen lock | — | Workstations: a lock policy, or every signed-in user's password-protected screen saver, within 10 minutes. Not found is a **warning**, because Windows may still lock on sleep, which the agent can't see |
 
-### macOS (14 and newer; Apple Silicon and Intel)
+### macOS (15 and newer, the versions Apple patches; Apple Silicon and Intel)
 
 | Check | Fails when | Notes |
 |---|---|---|
