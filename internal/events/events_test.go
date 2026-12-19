@@ -190,6 +190,25 @@ func TestWindows(t *testing.T) {
 	}
 }
 
+// PowerShell keywords can't name a function ("data" opens a data section):
+// the script must not define one. powershell.exe catches it in CI; this
+// catches it everywhere.
+func TestWindowsScriptFunctionNames(t *testing.T) {
+	keywords := map[string]bool{"begin": true, "break": true, "catch": true, "class": true, "continue": true, "data": true, "define": true,
+		"do": true, "dynamicparam": true, "else": true, "elseif": true, "end": true, "enum": true, "exit": true, "filter": true, "finally": true,
+		"for": true, "foreach": true, "from": true, "function": true, "hidden": true, "if": true, "in": true, "param": true, "process": true,
+		"return": true, "static": true, "switch": true, "throw": true, "trap": true, "try": true, "until": true, "using": true, "var": true, "while": true}
+	for _, l := range strings.Split(WindowsScript(1), "\n") {
+		f := strings.Fields(l)
+		if len(f) > 1 && f[0] == "function" {
+			name := strings.ToLower(strings.SplitN(f[1], "(", 2)[0])
+			if keywords[name] {
+				t.Errorf("function %q is a PowerShell keyword", name)
+			}
+		}
+	}
+}
+
 func TestWindowsScriptIsASCII(t *testing.T) {
 	for i, r := range WindowsScript(42) {
 		if r > 127 {

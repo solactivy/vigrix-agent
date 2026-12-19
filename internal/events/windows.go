@@ -38,7 +38,7 @@ function q($xp) {
   try { @(Get-WinEvent -LogName Security -FilterXPath $xp -MaxEvents %d -Oldest -ErrorAction Stop) }
   catch { if ([string]$_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { @() } else { throw } }
 }
-function data($e) {
+function eventData($e) {
   $d = @{}
   foreach ($p in ([xml]$e.ToXml()).Event.EventData.Data) { $d[[string]$p.Name] = [string]$p.'#text' }
   $d
@@ -47,7 +47,7 @@ if ($last -gt 0 -and $newest -gt $last) {
   $ev = @(q "*[System[EventID=4625 and EventRecordID > $last and EventRecordID <= $newest]]")
   if ($ev.Count -ge %d) { $more = $true; $newest = [long]$ev[-1].RecordId }
   foreach ($e in $ev) {
-    $d = data $e
+    $d = eventData $e
     $ip = $d['IpAddress']
     if (-not $ip -or $ip -eq '-' -or $ip -eq '127.0.0.1' -or $ip -eq '::1') { continue }
     $k = $ip + '|' + $d['LogonType']
@@ -59,7 +59,7 @@ if ($last -gt 0 -and $newest -gt $last) {
     if ($u -and $f['users'].Count -lt 10 -and $f['users'] -notcontains $u) { $f['users'] = @($f['users']) + $u }
   }
   foreach ($e in @(q "*[System[EventID=4624 and EventRecordID > $last and EventRecordID <= $newest]] and *[EventData[Data[@Name='LogonType']='10']]")) {
-    $d = data $e
+    $d = eventData $e
     $logins += [ordered]@{ at = (iso $e.TimeCreated); user = ($d['TargetDomainName'] + '\' + $d['TargetUserName']); source = $d['IpAddress'] }
   }
 }
