@@ -1,15 +1,16 @@
 #!/bin/sh
-# Vigrix agent installer for Linux (systemd), version @VERSION@.
+# Vigrix agent installer for Linux (systemd) and macOS (launchd), version @VERSION@.
 #
 #   curl -fsSL @SERVER@/agent/install.sh | sudo sh -s -- --token vgen_… [--kind server|workstation]
 #   curl -fsSL @SERVER@/agent/install.sh | sudo sh -s -- --uninstall
 #
 # What it does, and nothing else:
-#   1. downloads vigrix-agent @VERSION@ for this CPU from GitHub Releases
+#   1. downloads vigrix-agent @VERSION@ for this OS and CPU from GitHub Releases
 #   2. checks its SHA-256 against the sum written into THIS script (served from
 #      @SERVER@): a changed download is refused
-#   3. installs it to /usr/local/bin, enrolls this machine with the token,
-#      and starts the systemd service vigrix-agent
+#   3. installs it (Linux: /usr/local/bin; macOS: /Library/Vigrix/bin), enrolls
+#      this machine with the token, and starts the service vigrix-agent
+#      (systemd on Linux, a launchd daemon on macOS)
 # The agent is read-only: it runs checks and reports them; it opens no port
 # and takes no commands.
 set -eu
@@ -19,9 +20,8 @@ SERVER="@SERVER@"
 RELEASES="https://github.com/solactivy/vigrix-agent/releases/download/v${VERSION}"
 SHA256_AMD64="@SHA256_AMD64@"
 SHA256_ARM64="@SHA256_ARM64@"
-
-BIN=/usr/local/bin/vigrix-agent
-UNIT=/etc/systemd/system/vigrix-agent.service
+SHA256_DARWIN_AMD64="@SHA256_DARWIN_AMD64@"
+SHA256_DARWIN_ARM64="@SHA256_DARWIN_ARM64@"
 
 say() { printf 'vigrix: %s\n' "$*"; }
 die() { printf 'vigrix: %s\n' "$*" >&2; exit 1; }
@@ -42,21 +42,49 @@ while [ $# -gt 0 ]; do
       case "$1" in *=on) say "${1%%=*}: not in this agent version yet — ignored" ;; esac
       case "$1" in *=*) shift ;; *) shift 2 ;; esac ;;
     --uninstall) UNINSTALL=1; shift ;;
-    -h|--help) sed -n '2,15p' "$0" 2>/dev/null || true; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0" 2>/dev/null || true; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
 done
 
 [ "$(id -u)" = 0 ] || die "run as root (sudo)"
-[ "$(uname -s)" = Linux ] || die "this installer is for Linux"
-command -v systemctl >/dev/null 2>&1 || die "systemd not found — on a Docker host, use the Docker command from Vigrix instead"
+case "$(uname -s)" in
+  Linux) OS=linux ;;
+  Darwin) OS=darwin ;;
+  *) die "this installer is for Linux and macOS (this is $(uname -s)); on Windows use the PowerShell command from Vigrix" ;;
+esac
+
+if [ "$OS" = darwin ]; then
+  BIN=/Library/Vigrix/bin/vigrix-agent
+  PLIST=/Library/LaunchDaemons/vigrix-agent.plist
+  LOGS=/Library/Logs/Vigrix
+  STATE="/Library/Application Support/Vigrix"
+else
+  BIN=/usr/local/bin/vigrix-agent
+  UNIT=/etc/systemd/system/vigrix-agent.service
+  STATE=/var/lib/vigrix
+  command -v systemctl >/dev/null 2>&1 || die "systemd not found — on a Docker host, use the Docker command from Vigrix instead"
+fi
+
+stop_service() {
+  if [ "$OS" = darwin ]; then
+    launchctl bootout system/vigrix-agent 2>/dev/null || true
+  else
+    systemctl disable --now vigrix-agent 2>/dev/null || true
+  fi
+}
 
 if [ "$UNINSTALL" = 1 ]; then
-  systemctl disable --now vigrix-agent 2>/dev/null || true
+  stop_service
   [ -x "$BIN" ] && "$BIN" uninstall || true
-  rm -f "$UNIT" "$BIN"
-  systemctl daemon-reload
-  rm -rf /etc/vigrix /var/lib/vigrix
+  if [ "$OS" = darwin ]; then
+    rm -f "$PLIST"
+    rm -rf /Library/Vigrix "$LOGS"
+  else
+    rm -f "$UNIT" "$BIN"
+    systemctl daemon-reload
+  fi
+  rm -rf /etc/vigrix "$STATE"
   say "uninstalled"
   exit 0
 fi
@@ -65,9 +93,17 @@ fi
 case "$KIND" in ""|server|workstation) ;; *) die "--kind must be server or workstation" ;; esac
 
 case "$(uname -m)" in
-  x86_64|amd64) ARCH=amd64; WANT="$SHA256_AMD64" ;;
-  aarch64|arm64) ARCH=arm64; WANT="$SHA256_ARM64" ;;
+  x86_64|amd64) ARCH=amd64 ;;
+  aarch64|arm64) ARCH=arm64 ;;
   *) die "unsupported CPU: $(uname -m) (amd64 and arm64 are supported)" ;;
+esac
+# A shell running under Rosetta on Apple Silicon says x86_64: install the native agent.
+if [ "$OS" = darwin ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ]; then ARCH=arm64; fi
+case "$OS-$ARCH" in
+  linux-amd64) WANT="$SHA256_AMD64" ;;
+  linux-arm64) WANT="$SHA256_ARM64" ;;
+  darwin-amd64) WANT="$SHA256_DARWIN_AMD64" ;;
+  darwin-arm64) WANT="$SHA256_DARWIN_ARM64" ;;
 esac
 
 if command -v sha256sum >/dev/null 2>&1; then sha() { sha256sum "$1" | cut -d' ' -f1; }
@@ -81,12 +117,19 @@ else die "curl or wget is needed"; fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
-say "downloading vigrix-agent ${VERSION} (${ARCH})"
-fetch "${RELEASES}/vigrix-agent-linux-${ARCH}" "$TMP/vigrix-agent" || die "download failed"
+say "downloading vigrix-agent ${VERSION} (${OS}, ${ARCH})"
+fetch "${RELEASES}/vigrix-agent-${OS}-${ARCH}" "$TMP/vigrix-agent" || die "download failed"
 GOT="$(sha "$TMP/vigrix-agent")"
 [ "$GOT" = "$WANT" ] || die "checksum mismatch — refusing to install (expected $WANT, got $GOT)"
 
-install -m 0755 -o root -g root "$TMP/vigrix-agent" "$BIN"
+if [ "$OS" = darwin ]; then
+  # Root-owned all the way down: a user who could replace the binary would run code as root.
+  stop_service
+  install -d -m 0755 -o root -g wheel /Library/Vigrix /Library/Vigrix/bin
+  install -m 0755 -o root -g wheel "$TMP/vigrix-agent" "$BIN"
+else
+  install -m 0755 -o root -g root "$TMP/vigrix-agent" "$BIN"
+fi
 
 # The token goes through the environment, not the command line (visible to other users).
 if [ -f /etc/vigrix/agent.json ]; then
@@ -94,6 +137,21 @@ if [ -f /etc/vigrix/agent.json ]; then
   VIGRIX_TOKEN="$TOKEN" "$BIN" enroll --server "$SERVER" ${KIND:+--kind "$KIND"} --force
 else
   VIGRIX_TOKEN="$TOKEN" "$BIN" enroll --server "$SERVER" ${KIND:+--kind "$KIND"}
+fi
+
+if [ "$OS" = darwin ]; then
+  install -d -m 0700 -o root -g wheel "$LOGS"
+  cat > "$PLIST" <<'PLIST'
+@PLIST@
+PLIST
+  chown root:wheel "$PLIST"
+  chmod 0644 "$PLIST"
+  launchctl enable system/vigrix-agent
+  launchctl bootstrap system "$PLIST"
+  say "installed and running — this Mac shows up in Vigrix within a minute"
+  say "macOS may show \"Background Items Added\": that is this agent"
+  say "status: sudo launchctl print system/vigrix-agent · logs: $LOGS/agent.log · what it reports: sudo $BIN check"
+  exit 0
 fi
 
 cat > "$UNIT" <<'UNIT'

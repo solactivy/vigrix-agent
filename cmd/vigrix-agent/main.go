@@ -1,4 +1,4 @@
-// vigrix-agent: the Vigrix agent for Linux and Windows servers and workstations.
+// vigrix-agent: the Vigrix agent for Linux, Windows and macOS servers and workstations.
 //
 //	vigrix-agent enroll --server https://vigrix.example.com [--kind server|workstation]   (token in $VIGRIX_TOKEN or --token)
 //	vigrix-agent run [--container]
@@ -8,7 +8,9 @@
 //
 // Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Vigrix no longer knows this
 // device (systemd does not restart the agent on 3; as a Windows service it
-// stops with service-specific error 3 and is not restarted either).
+// stops with service-specific error 3 and is not restarted either). On a Mac,
+// `run` exits 0 instead: launchd can only be told to restart on a non-zero
+// exit, and a removed device must stay stopped.
 package main
 
 import (
@@ -70,6 +72,10 @@ func main() {
 	case err == nil:
 	case errors.Is(err, client.ErrUnknownDevice):
 		slog.Error(err.Error())
+		if runtime.GOOS == "darwin" && os.Args[1] == "run" {
+			slog.Error("stopping for good: install the agent again with a new command from Vigrix")
+			os.Exit(0)
+		}
 		os.Exit(exitRemoved)
 	case errors.Is(err, errUsage):
 		os.Exit(exitUsage)
@@ -82,7 +88,7 @@ func main() {
 var errUsage = errors.New("usage")
 
 func usage() {
-	fmt.Fprint(os.Stderr, `Vigrix agent `+version.Version+` — read-only security checks for this machine (Linux, Windows).
+	fmt.Fprint(os.Stderr, `Vigrix agent `+version.Version+` — read-only security checks for this machine (Linux, Windows, macOS).
 
   vigrix-agent enroll --server URL [--kind server|workstation]   token from $VIGRIX_TOKEN or --token
   vigrix-agent run [--container]
@@ -91,7 +97,7 @@ func usage() {
   vigrix-agent version
 
 The install command from Vigrix (Agents → Add a device) runs enroll and sets up the service.
-On Windows, run these from PowerShell as administrator.
+On Windows, run these from PowerShell as administrator; on Linux and macOS with sudo.
 `)
 }
 
@@ -102,10 +108,17 @@ func machine(container bool) agent.Machine {
 	return agent.Machine{Host: host.Real{}, OS: runtime.GOOS}
 }
 
-// needAdmin: the agent runs on Linux as root and on Windows elevated (as
-// SYSTEM, as the service does, or from an administrator's PowerShell).
+// needAdmin: the agent runs on Linux and macOS as root and on Windows
+// elevated (as SYSTEM, as the service does, or from an administrator's PowerShell).
 func needAdmin(container bool) error {
 	switch runtime.GOOS {
+	case "darwin":
+		if container {
+			return errors.New("--container is for the Linux Docker image")
+		}
+		if os.Geteuid() != 0 {
+			return errors.New("run as root (sudo): the checks read system settings only root can see")
+		}
 	case "linux":
 		if os.Geteuid() != 0 {
 			return errors.New("run as root (sudo): the checks read system settings only root can see")
@@ -118,7 +131,7 @@ func needAdmin(container bool) error {
 			return errors.New("run as administrator: the checks read system settings only administrators can see")
 		}
 	default:
-		return fmt.Errorf("the Vigrix agent runs on Linux and Windows (this is %s)", runtime.GOOS)
+		return fmt.Errorf("the Vigrix agent runs on Linux, Windows and macOS (this is %s)", runtime.GOOS)
 	}
 	return nil
 }
@@ -200,8 +213,8 @@ func cmdRun(ctx context.Context, args []string) error {
 	return a.Run(ctx)
 }
 
-// runService: under the Windows service manager, run the agent as the
-// service (logging to a file); anywhere else, just run.
+// runService: under the Windows service manager or launchd, run the agent as
+// the service (logging to a file); anywhere else, just run.
 func runService(ctx context.Context, args []string) error {
 	if !runningAsService() {
 		return cmdRun(ctx, args)

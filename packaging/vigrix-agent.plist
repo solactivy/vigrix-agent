@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Vigrix agent (read-only security checks), a launchd daemon running as root.
+     KeepAlive restarts it only when it fails (exits non-zero): stopped, or removed
+     in Vigrix (the agent then exits 0), it stays stopped. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>vigrix-agent</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Library/Vigrix/bin/vigrix-agent</string>
+		<string>run</string>
+	</array>
+	<key>UserName</key>
+	<string>root</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>LowPriorityIO</key>
+	<true/>
+	<key>Nice</key>
+	<integer>10</integer>
+	<key>Umask</key>
+	<integer>63</integer>
+	<!-- The agent writes and rotates its own log (agent.log); this file only
+	     catches what a crash prints. -->
+	<key>StandardOutPath</key>
+	<string>/Library/Logs/Vigrix/crash.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Library/Logs/Vigrix/crash.log</string>
+</dict>
+</plist>

@@ -5,8 +5,10 @@
 //     /var/log/auth.log and /var/log/secure where there is no journalctl
 //     (also in the container); the Windows Security log, events 4625 and
 //     4624 (Remote Desktop)
+//   - on a Mac: sshd (Remote Login) and screensharingd (Screen Sharing) in
+//     the unified log
 //   - who joined or left the admin groups (sudo, wheel, admin, user id 0;
-//     Windows: Administrators), by comparing with the last look
+//     Windows: Administrators; macOS: admin), by comparing with the last look
 //
 // Read-only, like every check: it follows logs from where it stopped and
 // reads group files; it changes nothing. The first look only learns where
@@ -28,8 +30,11 @@ import (
 type State struct {
 	// Journal: journald's cursor after the last sshd entry read.
 	Journal string `json:"journal,omitempty"`
-	// Since (unix seconds): until journald shows a first sshd entry, read from here.
+	// Since (unix seconds): until journald shows a first sshd entry, read from
+	// here. On a Mac: where the next look into the unified log starts.
 	Since int64 `json:"since,omitempty"`
+	// MacLog: the newest unified log entry already read (RFC 3339, UTC).
+	MacLog string `json:"macLog,omitempty"`
 	// File: the auth log followed where there is no journalctl.
 	File *FilePos `json:"file,omitempty"`
 	// WinRecord: the newest Security log record already read.
@@ -50,7 +55,7 @@ type FilePos struct {
 // Env is the machine to look at.
 type Env struct {
 	Host   host.Host
-	Family string // linux | windows
+	Family string // linux | windows | macos
 	Now    time.Time
 }
 
@@ -60,11 +65,15 @@ func Collect(ctx context.Context, e Env, st *State) []protocol.Event {
 	var out []protocol.Event
 	var admins []string
 	var adminsErr error
-	if e.Family == "windows" {
+	switch e.Family {
+	case "windows":
 		var w []protocol.Event
 		w, admins, adminsErr = windows(ctx, e, st)
 		out = append(out, w...)
-	} else {
+	case "macos":
+		out = append(out, macLogins(ctx, e, st)...)
+		admins, adminsErr = macAdmins(ctx, e.Host)
+	default:
 		out = append(out, linuxLogins(ctx, e, st)...)
 		admins, adminsErr = linuxAdmins(e.Host)
 	}

@@ -26,15 +26,21 @@ import (
 type Machine struct {
 	Host      host.Host
 	Container bool
-	// OS: linux (default) or windows — which inventory and checks apply.
+	// OS: linux (default), windows or darwin (runtime.GOOS) — which
+	// inventory and checks apply.
 	OS string
 }
 
 func (m Machine) windows() bool { return m.OS == "windows" }
+func (m Machine) mac() bool     { return m.OS == "darwin" }
 
+// family: the OS as the backend names it (linux | windows | macos).
 func (m Machine) family() string {
-	if m.windows() {
+	switch {
+	case m.windows():
 		return "windows"
+	case m.mac():
+		return "macos"
 	}
 	return "linux"
 }
@@ -55,6 +61,18 @@ func identify(ctx context.Context, m Machine) (identity, error) {
 		}
 		return identity{w.MachineID, w.Hostname, w.Info.PrettyName(), w.Info.Kind()}, nil
 	}
+	if m.mac() {
+		mac, err := inventory.ReadMac(ctx, m.Host)
+		if err != nil {
+			return identity{}, fmt.Errorf("could not read this Mac: %w", err)
+		}
+		id, err := inventory.MacMachineID(ctx, m.Host)
+		if err != nil {
+			return identity{}, err
+		}
+		// A Mac is a workstation unless the install command says --kind server.
+		return identity{id, inventory.MacHostname(ctx, m.Host), mac.PrettyName(), "workstation"}, nil
+	}
 	id, err := inventory.MachineID(m.Host)
 	if err != nil {
 		return identity{}, err
@@ -63,7 +81,7 @@ func identify(ctx context.Context, m Machine) (identity, error) {
 }
 
 // GuessKind: server or workstation, as the machine itself says (Windows:
-// its product type; Linux: whether it boots into a desktop).
+// its product type; Linux: whether it boots into a desktop; a Mac: workstation).
 func GuessKind(ctx context.Context, m Machine) string {
 	if me, err := identify(ctx, m); err == nil && me.kind != "" {
 		return me.kind
@@ -111,17 +129,32 @@ func Collect(ctx context.Context, m Machine, kind string, st *State, now time.Ti
 		if env.Listening == nil {
 			env.Listening = []protocol.ListeningPort{}
 		}
+	} else if m.mac() {
+		mac, err := inventory.ReadMac(ctx, m.Host)
+		if err != nil {
+			slog.Warn("could not read the macOS version", "err", err)
+		}
+		env.Mac = mac
+		env.Listening = inventory.MacListening(ctx, m.Host)
+		env.Processes = inventory.MacProcesses(ctx, m.Host)
+		software = inventory.MacSoftware(ctx, m.Host)
 	} else {
 		env.OS = inventory.ReadOSRelease(m.Host)
 		env.Listening = inventory.Listening(m.Host)
 		env.Processes = inventory.Processes(m.Host)
 		software = inventory.Software(ctx, m.Host)
 	}
+	var done func()
 	if st != nil {
 		env.ExpectedPorts = st.observe(env.Listening, now)
+		env.FirstSeen, done = st.firstSeen(now)
+	}
+	results := checks.RunAll(ctx, env)
+	if done != nil {
+		done()
 	}
 	return protocol.ChecksRequest{
-		Checks:    checks.RunAll(ctx, env),
+		Checks:    results,
 		Software:  software,
 		Listening: env.Listening,
 	}
@@ -161,7 +194,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	cl := client.New(a.Config.Server, a.Config.Secret)
 	st := loadState(a.StatePath)
 	osName := inventory.ReadOSRelease(a.Machine.Host).PrettyName
-	if a.Machine.windows() {
+	if a.Machine.windows() || a.Machine.mac() {
 		if me, err := identify(ctx, a.Machine); err == nil {
 			osName = me.osName
 		}

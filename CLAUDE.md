@@ -1,17 +1,17 @@
 # CLAUDE.md — Vigrix agent
 
-Go. Linux and Windows. The backend is `../Vigrix-Backend` (agent API
+Go. Linux, Windows and macOS. The backend is `../Vigrix-Backend` (agent API
 `/api/agent/v1`), the web app `../Vigrix`. Plan: vigrix-backend
-`docs/agent-v1-plan.md` (phases 2, 3 and 5).
+`docs/agent-v1-plan.md` (phases 2, 3, 5 and 6).
 
 **Dependencies:** it runs as root / SYSTEM on customer machines, so every
-dependency is code we ship there. The Linux build is the standard library only
-(`make dist` fails otherwise). The only exception is `golang.org/x/sys`, in
+dependency is code we ship there. The Linux and macOS builds are the standard
+library only (`make dist` fails otherwise). The only exception is `golang.org/x/sys`, in
 `_windows.go` files only, for the service, the elevation check and the folder ACL.
 
 ```bash
-make test                     # gofmt + vet (linux and windows) + go test ./...
-make dist VERSION=0.1.0       # dist/: 4 binaries, SHA256SUMS, install.sh, install.ps1
+make test                     # gofmt + vet (linux, windows, darwin) + go test ./...
+make dist VERSION=0.1.0       # dist/: 6 binaries, SHA256SUMS, install.sh (Linux + macOS), install.ps1
 go test -tags e2e ./internal/agent/ -run E2E -v   # needs VIGRIX_E2E_SERVER + VIGRIX_E2E_TOKEN
 ```
 
@@ -29,8 +29,21 @@ go test -tags e2e ./internal/agent/ -run E2E -v   # needs VIGRIX_E2E_SERVER + VI
   `Fake.PS(script, json)`. Decode lists as `host.List[T]` (5.1 prints one item
   as an object and none as null). Scripts: ASCII only, read-only cmdlets and
   registry reads, `[string]`-cast enums, dates through `iso`. Machine
-  differences go through `checks.Env.Family` (`linux` / `windows`), and
+  differences go through `checks.Env.Family` (`linux` / `windows` / `macos`), and
   `agent.Machine.OS`. CI's windows job is the only place they really run.
+- **macOS** (family `macos`, `runtime.GOOS` darwin): macOS's own tools in
+  read-only forms and settings plists (`internal/plist`: XML parsed here,
+  binary via `plutil -convert xml1 -o -`). Commands only from the sealed
+  system volume — never `/usr/local` (Homebrew makes it user-writable); the
+  binary lives in `/Library/Vigrix/bin`, root-owned. Never `softwareupdate`
+  (it contacts Apple): updates come from macOS's own SoftwareUpdate plist,
+  "since when" from its `FirstOfferDateDictionary`. No Full Disk Access, no
+  home folders. Sign-ins: one `log show --info` per look (`State.Since` +
+  `MacLog`). launchd job `vigrix-agent` (`packaging/vigrix-agent.plist`,
+  restarts only on a non-zero exit, so a removed device exits 0); the agent
+  writes and rotates its own log under launchd (`XPC_SERVICE_NAME`). CI's
+  macos jobs are the only place it really runs. Checks the backend's
+  catalogue lacks carry their own group and title (`ownChecks`).
 - **Checks** (`internal/checks`): ids must exist in the backend's CATALOGUE
   (`src/services/agentChecks.ts`) — that is where title, severity and advice
   live. When a check can't tell, it reports `skipped` with the reason; never a
@@ -38,7 +51,7 @@ go test -tags e2e ./internal/agent/ -run E2E -v   # needs VIGRIX_E2E_SERVER + VI
 - **Events** (`internal/events`, every `eventsEverySeconds`): sshd sign-ins
   (journald cursor, else the auth log by offset), the Windows Security log by
   record id (ONE PowerShell run per look, which also reads Administrators),
-  admin group diffs. Where each source stopped lives in `State.Events`; the
+  a Mac's unified log (sshd, screensharingd), admin group diffs. Where each source stopped lives in `State.Events`; the
   first look only learns. Unsent events: `State.Pending` (≤ 500, `events.Cap`).
 - **Protocol** (`internal/protocol`) mirrors the backend's `src/types/agent.ts`.
   Lists are never JSON null (the backend refuses null); stay under its limits
@@ -46,11 +59,13 @@ go test -tags e2e ./internal/agent/ -run E2E -v   # needs VIGRIX_E2E_SERVER + VI
 - **Secrets**: the device secret lives only in the 0600 config; never log it.
   The enrollment token goes in via `VIGRIX_TOKEN`, not argv.
 - Exit 3 = unknown device (systemd `RestartPreventExitStatus=3`; the Windows
-  service stops with service-specific error 3, which its recovery ignores).
+  service stops with service-specific error 3, which its recovery ignores;
+  under launchd `run` exits 0 instead).
 - Windows secret: `C:\ProgramData\Vigrix`, ACL SYSTEM + Administrators, owner
   Administrators (`config/paths_windows.go`, and `install.ps1`).
 - Releases: tag `vX.Y.Z` → `.github/workflows/release.yml`; `install.sh` and
   `install.ps1` carry the binaries' SHA-256 and must be served by the web app
   at `/agent/install.sh` and `/agent/install.ps1` (README → Releasing).
-- Support calendars (`checks/ossupport.go`, `checks/windows_patching.go`) need
-  a look at every release.
+- Support calendars (`checks/ossupport.go`, `checks/windows_patching.go`,
+  `checks/macos_support.go`) need a look at every release — macOS's each
+  autumn, when a new version ships and the oldest drops out.

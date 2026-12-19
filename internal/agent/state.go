@@ -19,11 +19,15 @@ const (
 )
 
 // State is what the agent remembers between runs, in the state directory:
-// when each public port was first and last seen, where each event source
-// stopped, and events not yet delivered.
+// when each public port was first and last seen, when each pending update
+// was first seen, where each event source stopped, and events not yet
+// delivered.
 type State struct {
-	Ports  map[string]PortSeen `json:"ports"`
-	Events events.State        `json:"events"`
+	Ports map[string]PortSeen `json:"ports"`
+	// Seen: when something a check asked about (a pending macOS update) was
+	// first seen. A key no check asks about any more is forgotten.
+	Seen   map[string]time.Time `json:"seen,omitempty"`
+	Events events.State         `json:"events"`
 	// Pending: events the backend has not accepted yet (it was unreachable).
 	Pending []protocol.Event `json:"pending,omitempty"`
 }
@@ -89,4 +93,30 @@ func (s *State) observe(listening []protocol.ListeningPort, now time.Time) map[s
 		}
 	}
 	return expected
+}
+
+// firstSeen: for one report, when each key was first seen (now for a new
+// one), and done, which forgets the keys this report didn't ask about.
+func (s *State) firstSeen(now time.Time) (func(string) time.Time, func()) {
+	asked := map[string]bool{}
+	get := func(k string) time.Time {
+		asked[k] = true
+		if s.Seen == nil {
+			s.Seen = map[string]time.Time{}
+		}
+		t, ok := s.Seen[k]
+		if !ok {
+			t = now
+			s.Seen[k] = t
+		}
+		return t
+	}
+	done := func() {
+		for k := range s.Seen {
+			if !asked[k] {
+				delete(s.Seen, k)
+			}
+		}
+	}
+	return get, done
 }

@@ -18,8 +18,9 @@ import (
 	"github.com/solactivy/vigrix-agent/internal/protocol"
 )
 
-// DefaultPath and DefaultStateDir are per OS (paths_*.go): on Linux
-// /etc/vigrix/agent.json and /var/lib/vigrix; on Windows both in
+// DefaultPath and DefaultStateDir are per OS (paths_*.go): on Linux and macOS
+// /etc/vigrix/agent.json, state in /var/lib/vigrix (macOS: /Library/Application
+// Support/Vigrix); on Windows both in
 // C:\ProgramData\Vigrix, readable by SYSTEM and Administrators only.
 const ContainerPath = "/var/lib/vigrix/agent.json"
 

@@ -1,6 +1,6 @@
 # Vigrix agent
 
-The Vigrix agent for **Linux and Windows** servers and workstations: a single static binary (Go)
+The Vigrix agent for **Linux, Windows and macOS** servers and workstations: a single static binary (Go)
 that runs read-only security checks every 15 minutes and reports them to Vigrix. Failed checks
 become findings there, with fix steps.
 
@@ -8,12 +8,14 @@ become findings there, with fix steps.
   no commands.
 - **Read-only.** On Linux it reads files and runs a few read-only tools (`sshd -T`,
   `nft list ruleset`, `apt-get -s`). On Windows each check is one short PowerShell script made of
-  read-only cmdlets and registry reads (`internal/checks/windows*.go`). It never changes the
-  machine.
+  read-only cmdlets and registry reads (`internal/checks/windows*.go`). On macOS it runs macOS's
+  own tools in their read-only forms (`fdesetup status`, `csrutil status`, `socketfilterfw
+  --getglobalstate`, `log show`) and reads settings files (`internal/checks/macos*.go`). It never
+  changes the machine.
 - **No file contents leave the device**, only check results, the list of listening ports,
   installed program names and versions, and the events below (who signed in or tried to, from
   which address; who joined or left an admin group). Never a password, never a log file.
-- **Dependencies:** the Linux binary is Go's standard library only. The Windows binary adds
+- **Dependencies:** the Linux and macOS binaries are Go's standard library only. The Windows binary adds
   `golang.org/x/sys` (from the Go team) to run as a Windows service, to tell whether it runs elevated,
   and to lock its own folder with an ACL.
 
@@ -50,11 +52,33 @@ become findings there, with fix steps.
 | `boot` Secure Boot | off, on a workstation | As on Linux |
 | `lock` Screen lock | — | Workstations: a lock policy, or every signed-in user's password-protected screen saver, within 10 minutes. Not found is a **warning**, because Windows may still lock on sleep, which the agent can't see |
 
+### macOS (14 and newer; Apple Silicon and Intel)
+
+| Check | Fails when | Notes |
+|---|---|---|
+| `fw` Firewall on | macOS's firewall is off | It decides per program, not per port. Stealth mode and "block all" are named. Off with Little Snitch or LuLu running is a **warning** (their rules can't be read) |
+| `edr` Malware protection | — | A company EDR running passes (CrowdStrike, SentinelOne, Defender, Sophos, ESET, Jamf Protect, Malwarebytes, Bitdefender …). Otherwise XProtect, built into every Mac, passes while its definitions are under 30 days old |
+| `upd` Security updates | a macOS update has been offered for 14 days and is not installed | Read from macOS's own record of its daily check (`/Library/Preferences/com.apple.SoftwareUpdate.plist`): the agent never runs `softwareupdate`, which would contact Apple. "Since when" is macOS's own first-offer date. The next macOS (an upgrade) doesn't count. No check for 14 days, or automatic checks or security responses off, is a warning |
+| `os` OS still supported | Apple no longer patches this macOS | Apple patches the current macOS and the two before it and publishes no dates; the calendar (`checks/macos_support.go`) is ours, from endoflife.date |
+| `ssh` Keys only | Remote Login is on and allows passwords | Off passes. On: the Linux check (`sshd -T`) |
+| `ports` Only expected ports | as on Linux | macOS's own listeners (AirPlay, Continuity, Bonjour, launchd's sharing sockets) are not "new"; 5900 → `screenshare` |
+| `admins` Few administrators | another account has user id 0 | Members of `admin` from Directory Services (`dscl`), root not counted. Over 4 is a warning |
+| `disk` Disk encryption | FileVault off, on a workstation | On a server a **warning** (an encrypted Mac waits for a sign-in after a restart) |
+| `sip` System Integrity Protection | it is off | `csrutil status`; partly off (custom configuration) is a warning |
+| `gatekeeper` Gatekeeper | it is off | `spctl --status` |
+| `screenshare` Screen Sharing not exposed | Screen Sharing or Remote Management is on, on a server | On a workstation a **warning** |
+
+`sip`, `gatekeeper` and `screenshare` are not in the backend's catalogue yet: the agent sends their
+title and group, and they show on the device without opening findings. Secure Boot (`bputil` asks
+for a password) and the screen lock (a per-user setting) are not checked on a Mac. No check needs
+Full Disk Access, and none reads a user's home folder.
+
 A check that can't tell (tool missing, not root, inside the container) reports **skipped** and
 says why. It never guesses. Titles, severities and fix advice live in the backend
 (`src/services/agentChecks.ts`); the ids above must exist there.
 
-`sudo vigrix-agent check`, or `vigrix-agent.exe check` in an administrator PowerShell, prints
+`sudo vigrix-agent check` (on a Mac `sudo /Library/Vigrix/bin/vigrix-agent check`), or
+`vigrix-agent.exe check` in an administrator PowerShell, prints
 exactly what would be reported and sends nothing.
 
 ## What it watches (events, every minute)
@@ -62,11 +86,11 @@ exactly what would be reported and sends nothing.
 `internal/events`, sent to `POST /api/agent/v1/events`; the backend's alert rules decide what is
 unusual (`src/services/agentEvents.ts`).
 
-| Event | Linux | Windows |
-|---|---|---|
-| Failed sign-ins, summed per address | sshd in journald (`journalctl`, after its cursor); without journalctl (also in the container) `/var/log/auth.log` or `/var/log/secure`, followed from where it stopped | Security log, event 4625 with a remote address (logon type 3 network / 10 Remote Desktop) |
-| Successful remote sign-ins | sshd "Accepted …" | Security log, event 4624, logon type 10 (Remote Desktop) |
-| Admin group changes | members of `sudo`, `wheel`, `admin`, and accounts with user id 0, compared with the last look | members of Administrators (by SID), compared with the last look |
+| Event | Linux | Windows | macOS |
+|---|---|---|---|
+| Failed sign-ins, summed per address | sshd in journald (`journalctl`, after its cursor); without journalctl (also in the container) `/var/log/auth.log` or `/var/log/secure`, followed from where it stopped | Security log, event 4625 with a remote address (logon type 3 network / 10 Remote Desktop) | sshd and Screen Sharing (`screensharingd`) in the unified log (`log show --info`, from where it stopped; after a long sleep at most the last day) |
+| Successful remote sign-ins | sshd "Accepted …" | Security log, event 4624, logon type 10 (Remote Desktop) | sshd "Accepted …", Screen Sharing "SUCCEEDED" |
+| Admin group changes | members of `sudo`, `wheel`, `admin`, and accounts with user id 0, compared with the last look | members of Administrators (by SID), compared with the last look | members of `admin` and accounts with user id 0 (`dscl`), compared with the last look |
 
 The first look only learns where the logs end and who the admins are: no history is sent.
 Unsent events wait in the state file (at most 500) until Vigrix answers.
@@ -115,25 +139,52 @@ Administrators, nothing inherited; the agent sets this itself too):
 
 Uninstall: `irm …/agent/install.ps1 | iex; Uninstall-Vigrix`.
 
+**macOS** (Terminal, as an administrator):
+
+```sh
+curl -fsSL https://vigrix.kern.awagenta.ai/agent/install.sh | sudo sh -s -- --token vgen_…
+```
+
+The same `install.sh`. On a Mac it downloads the macOS binary (Apple Silicon or Intel; a Rosetta
+shell still gets the native one), checks its SHA-256, installs `/Library/Vigrix/bin/vigrix-agent`
+(root-owned all the way down, never `/usr/local`, which Homebrew makes user-writable), enrolls the
+Mac (a workstation unless `--kind server`), and loads the launchd daemon `vigrix-agent`
+(`packaging/vigrix-agent.plist`: root, started at boot, restarted only after a failure). macOS
+may show "Background Items Added": that is the agent. The curl download needs no Apple Developer
+signature (Apple Silicon only needs the ad-hoc one Go's linker adds); an installer package for an
+MDM would.
+
+Files:
+- `/etc/vigrix/agent.json` (0600): server, device id, device secret
+- `/Library/Application Support/Vigrix/state.json`: ports first seen, pending updates first seen,
+  where the unified log was read up to
+- `/Library/Logs/Vigrix/agent.log` (and `.1`): the agent's log, at most 2 × 5 MB; `crash.log` only
+  if it crashes
+
+Status: `sudo launchctl print system/vigrix-agent`. Uninstall: `curl -fsSL …/agent/install.sh |
+sudo sh -s -- --uninstall`.
+
 **Docker hosts:** see the comment at the top of the `Dockerfile`. The container reads the host at
 `/host` (read-only) and keeps its secret in a volume. Inside the container, the firewall and update
 checks are skipped for now.
 
 Exit code 3 means Vigrix no longer knows this device (removed there). systemd then stops
 restarting it; the Windows service stops with service-specific error 3 and isn't restarted
-either. Reinstalling enrolls it again.
+either. On a Mac the service exits 0 instead, the one way launchd leaves it stopped. Reinstalling
+enrolls it again.
 
 ## Develop
 
 ```sh
-make test                       # gofmt, vet (Linux and Windows), tests: every check runs on macOS too
-make dist VERSION=0.1.0         # dist/: four binaries, SHA256SUMS, install.sh, install.ps1
+make test                       # gofmt, vet (Linux, Windows, macOS), tests: every check runs on any OS
+make dist VERSION=0.1.0         # dist/: six binaries, SHA256SUMS, install.sh, install.ps1
 go test -tags e2e ./internal/agent/ -run E2E -v    # against a running backend, see e2e_test.go
 ```
 
 Every file and command goes through `internal/host` (`Real`, or `Fake` in tests). Commands are
 looked up only in system directories (on Windows: System32 and its PowerShell, OpenSSH and wbem
-folders), with a fixed environment and a timeout.
+folders; on a Mac only the sealed system volume's `/usr/bin`, `/usr/sbin`, `/bin`, `/sbin` and
+`/usr/libexec`, never `/usr/local`), with a fixed environment (`TZ=UTC`) and a timeout.
 
 On Windows, `host.PowerShell` runs a script in Windows PowerShell 5.1:
 - The script is sent as `-EncodedCommand`, so no quoting rule changes it.
@@ -145,14 +196,19 @@ Tests set a script's answer with `Fake.PS(script, json)`. CI's Windows job parse
 with `powershell.exe`, runs `check` on a real Windows Server, and starts and stops the agent as a
 service.
 
+On a Mac, settings are property lists: `internal/plist` reads XML ones itself and has `plutil
+-convert xml1 -o -` print binary ones. CI's macOS jobs (Apple Silicon and Intel) run `check` on a
+real Mac, make a refused SSH sign-in and find it in the unified log, run the agent as a launchd
+daemon, and uninstall with `install.sh`.
+
 The protocol is `internal/protocol`. It mirrors the backend's `src/types/agent.ts`; change both
 together, and only in ways an older agent still understands.
 
 ## Releasing
 
 1. Push a tag `vX.Y.Z`. The *Release* workflow:
-   - tests and builds (Linux and Windows, amd64 and arm64)
-   - writes the sums into `install.sh` and `install.ps1`
+   - tests and builds (Linux, Windows and macOS, amd64 and arm64)
+   - writes the sums into `install.sh` (Linux and macOS) and `install.ps1`
    - publishes the GitHub Release with build provenance (`gh attestation verify <file> -R solactivy/vigrix-agent`)
    - pushes `ghcr.io/solactivy/vigrix-agent:X.Y.Z`
 2. **Serve that release's `install.sh` and `install.ps1`** from the web app as

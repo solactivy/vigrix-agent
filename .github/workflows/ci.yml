@@ -75,3 +75,75 @@ jobs:
           sc.exe delete vigrix-agent
           if ($status -ne 'Running') { throw "service was $status after 20 s" }
           if (-not (Select-String -Path (Join-Path $data 'agent.log') -Pattern 'agent running' -Quiet)) { throw 'nothing logged' }
+
+  macos:
+    # The macOS checks are tested with fixtures everywhere; here they meet a
+    # real Mac: every check answers, a refused SSH sign-in reaches the unified
+    # log where the agent reads it, the agent runs as a launchd daemon, and
+    # install.sh's uninstall leaves nothing behind.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Tests on macOS
+        run: go test ./...
+      - name: Build (Go's linker signs it ad hoc, which Apple Silicon requires)
+        run: |
+          CGO_ENABLED=0 go build -o vigrix-agent ./cmd/vigrix-agent
+          codesign -v vigrix-agent
+      - name: The checks on a real Mac
+        run: |
+          sudo ./vigrix-agent check | tee check.json
+          python3 - <<'PY'
+          import json
+          r = json.load(open("check.json"))
+          ids = [c["id"] for c in r["checks"]]
+          want = ["fw", "edr", "upd", "os", "ssh", "ports", "admins", "disk", "sip", "gatekeeper", "screenshare"]
+          assert ids == want, ids
+          # A tool whose output the agent can't read is our bug, whatever the machine.
+          bad = [c for c in r["checks"] if any(w in c["detail"] for w in ("doesn't know", "did not answer", "not on this Mac"))]
+          assert not bad, bad
+          assert r["software"], "no apps found"
+          assert r["listening"] is not None
+          PY
+      - name: A refused SSH sign-in, read back from the unified log
+        run: |
+          # CI only: turn Remote Login on, then sign in as a user that doesn't exist.
+          sudo launchctl enable system/com.openssh.sshd
+          sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist 2>/dev/null || true
+          sleep 2
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null vigrix-probe@127.0.0.1 true || true
+          sleep 5
+          VIGRIX_SSH_PROBE=1 go test -count=1 -v -run TestMacLoginsReal ./internal/events/
+      - name: As a launchd daemon — starts, runs, stops
+        run: |
+          sudo install -d -m 0755 -o root -g wheel /Library/Vigrix /Library/Vigrix/bin
+          sudo install -m 0755 -o root -g wheel vigrix-agent /Library/Vigrix/bin/vigrix-agent
+          sudo install -d -m 0700 -o root -g wheel /etc/vigrix /Library/Logs/Vigrix
+          # Enrolled with a server that isn't there: the agent keeps running and retrying.
+          echo '{"server":"https://127.0.0.1:9","deviceId":"dev-ci","secret":"vgds_ci","kind":"workstation","remote":{}}' | sudo tee /etc/vigrix/agent.json >/dev/null
+          sudo chmod 0600 /etc/vigrix/agent.json
+          sudo install -m 0644 -o root -g wheel packaging/vigrix-agent.plist /Library/LaunchDaemons/vigrix-agent.plist
+          sudo launchctl enable system/vigrix-agent
+          sudo launchctl bootstrap system /Library/LaunchDaemons/vigrix-agent.plist
+          sleep 20
+          sudo launchctl print system/vigrix-agent > svc.txt
+          sudo cat /Library/Logs/Vigrix/agent.log
+          grep -q "state = running" svc.txt || { cat svc.txt; exit 1; }
+          sudo grep -q "agent running" /Library/Logs/Vigrix/agent.log || { echo "nothing logged"; exit 1; }
+      - name: install.sh --uninstall leaves nothing behind
+        run: |
+          Z=$(printf '%064d' 0)
+          scripts/render-install.sh packaging/install.sh.in 0.0.0 https://vigrix.example.com $Z $Z $Z $Z > install.sh
+          sh -n install.sh
+          sudo sh install.sh --uninstall
+          ! sudo launchctl print system/vigrix-agent >/dev/null 2>&1 || { echo "service still loaded"; exit 1; }
+          for p in /Library/Vigrix /Library/LaunchDaemons/vigrix-agent.plist /Library/Logs/Vigrix /etc/vigrix "/Library/Application Support/Vigrix"; do
+            [ ! -e "$p" ] || { echo "left behind: $p"; exit 1; }
+          done

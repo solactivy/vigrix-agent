@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/solactivy/vigrix-agent/internal/protocol"
 )
@@ -23,9 +24,17 @@ var risky = map[int]string{
 // belong to the OS (RPC, NetBIOS, file sharing, Remote Desktop → rdp).
 var windowsOwn = map[int]bool{135: true, 137: true, 138: true, 139: true, 445: true, 3389: true}
 
+// On a Mac, macOS's own listeners (AirPlay receiver, Continuity, Bonjour,
+// launchd holding the sockets of the Sharing services) are not news; Screen
+// Sharing's 5900 has its own check (screenshare).
+var macOwn = map[string]bool{
+	"rapportd": true, "controlcenter": true, "mdnsresponder": true, "sharingd": true, "launchd": true,
+	"identityservicesd": true, "airplayxpchelper": true, "remoted": true,
+}
+
 // riskyOn: a risky service for this device's OS.
 func riskyOn(e *Env, port int) bool {
-	if e.Family == "windows" && windowsOwn[port] {
+	if e.Family == "windows" && windowsOwn[port] || e.Family == "macos" && port == 5900 {
 		return false
 	}
 	_, ok := risky[port]
@@ -59,7 +68,7 @@ func Ports(_ context.Context, e *Env) protocol.CheckResult {
 		public = append(public, describe(p))
 		if riskyOn(e, p.Port) {
 			bad = append(bad, describe(p))
-		} else if e.ExpectedPorts != nil && !e.ExpectedPorts[PortKey(p)] && !(e.Family == "windows" && p.Port >= 49152) {
+		} else if e.ExpectedPorts != nil && !e.ExpectedPorts[PortKey(p)] && !osOwnPort(e, p) {
 			fresh = append(fresh, describe(p))
 		}
 	}
@@ -72,4 +81,16 @@ func Ports(_ context.Context, e *Env) protocol.CheckResult {
 		return result(protocol.Pass, "Nothing listens beyond this device.")
 	}
 	return result(protocol.Pass, "Listening beyond this device: %s.", list(public, 8))
+}
+
+// osOwnPort: a port the OS hands out or holds itself, never "new" news:
+// Windows' RPC range; on a Mac the client range and macOS's own listeners.
+func osOwnPort(e *Env, p protocol.ListeningPort) bool {
+	switch e.Family {
+	case "windows":
+		return p.Port >= 49152
+	case "macos":
+		return p.Port >= 49152 || macOwn[strings.ToLower(p.Process)]
+	}
+	return false
 }

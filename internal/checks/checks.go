@@ -24,14 +24,15 @@ import (
 // Env is what a check may look at.
 type Env struct {
 	Host host.Host
-	// Family: linux | windows — which list of checks runs.
+	// Family: linux | windows | macos — which list of checks runs.
 	Family    string
 	Kind      string              // server | workstation
 	OS        inventory.OSRelease // Linux
 	Win       inventory.WinInfo   // Windows
+	Mac       inventory.MacInfo   // macOS
 	Services  map[string]bool     // Windows: running services, lower case
 	Listening []protocol.ListeningPort
-	Processes map[string]bool // lower case on Windows, without .exe
+	Processes map[string]bool // lower case on Windows (without .exe) and macOS
 	// ExpectedPorts: public ports this device had when the agent first
 	// looked (state.go). New ones since then are a warning.
 	ExpectedPorts map[string]bool
@@ -39,6 +40,9 @@ type Env struct {
 	// Host commands can't run there.
 	Container bool
 	Now       time.Time
+	// FirstSeen: when the agent first saw something (a pending update), from
+	// its state; it remembers keys it hasn't seen. Nil: no memory (check).
+	FirstSeen func(key string) time.Time
 }
 
 type Check struct {
@@ -48,8 +52,11 @@ type Check struct {
 
 // For: the checks for an OS family, in the order they are reported.
 func For(family string) []Check {
-	if family == "windows" {
+	switch family {
+	case "windows":
 		return Windows()
+	case "macos":
+		return MacOS()
 	}
 	return Linux()
 }
@@ -87,10 +94,16 @@ func runOne(ctx context.Context, e *Env, c Check) (r protocol.CheckResult) {
 		if p := recover(); p != nil {
 			slog.Error("check crashed", "check", c.ID, "panic", fmt.Sprint(p))
 			r = protocol.CheckResult{ID: c.ID, Status: protocol.Skipped, Detail: "The agent could not run this check (internal error)."}
+			if own, ok := ownChecks[c.ID]; ok {
+				r.Group, r.Title = own[0], own[1]
+			}
 		}
 	}()
 	r = c.Run(ctx, e)
 	r.ID = c.ID
+	if own, ok := ownChecks[c.ID]; ok {
+		r.Group, r.Title = own[0], own[1]
+	}
 	r.Detail = clip(r.Detail, protocol.MaxDetail)
 	return r
 }

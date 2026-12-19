@@ -1,8 +1,9 @@
 name: Release
 
 # Push a tag vX.Y.Z to release that version:
-#   - binaries for Linux and Windows (amd64, arm64), SHA256SUMS, install.sh
-#     and install.ps1 with the sums written in, as a GitHub Release
+#   - binaries for Linux, Windows and macOS (amd64, arm64), SHA256SUMS,
+#     install.sh (Linux and macOS) and install.ps1 with the sums written in,
+#     as a GitHub Release
 #   - build provenance for the binaries (verify: gh attestation verify <file> -R solactivy/vigrix-agent)
 #   - the Docker image ghcr.io/solactivy/vigrix-agent:X.Y.Z (and :latest)
 #
@@ -44,6 +45,7 @@ jobs:
           make dist VERSION=${{ steps.v.outputs.version }} SERVER=$SERVER
           ./dist/vigrix-agent-linux-amd64 version | grep -qx "${{ steps.v.outputs.version }}"
           grep -q "VigrixVersion = '${{ steps.v.outputs.version }}'" dist/install.ps1
+          ! grep -q '@SHA256_' dist/install.sh
 
       - name: Provenance for the binaries
         uses: actions/attest-build-provenance@v3
@@ -51,13 +53,15 @@ jobs:
           subject-path: |
             dist/vigrix-agent-linux-*
             dist/vigrix-agent-windows-*
+            dist/vigrix-agent-darwin-*
 
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/vigrix-agent-linux-amd64 dist/vigrix-agent-linux-arm64 \
-            dist/vigrix-agent-windows-amd64.exe dist/vigrix-agent-windows-arm64.exe dist/SHA256SUMS dist/install.sh dist/install.ps1 \
+            dist/vigrix-agent-windows-amd64.exe dist/vigrix-agent-windows-arm64.exe \
+            dist/vigrix-agent-darwin-amd64 dist/vigrix-agent-darwin-arm64 dist/SHA256SUMS dist/install.sh dist/install.ps1 \
             --title "Vigrix agent ${{ steps.v.outputs.version }}" \
             --notes "Install: copy the command from Vigrix (Agents → Add a device). install.sh and install.ps1 must be served by the web app at /agent/ — see README."
 
