@@ -93,10 +93,10 @@ jobs:
           go-version-file: go.mod
       - name: Tests on macOS
         run: go test ./...
-      - name: Build (Go's linker signs it ad hoc, which Apple Silicon requires)
+      - name: Build (on Apple Silicon Go's linker signs it ad hoc, which macOS requires there; Intel needs no signature)
         run: |
           CGO_ENABLED=0 go build -o vigrix-agent ./cmd/vigrix-agent
-          codesign -v vigrix-agent
+          if [ "$(uname -m)" = arm64 ]; then codesign -v vigrix-agent; fi
       - name: The checks on a real Mac
         run: |
           sudo ./vigrix-agent check | tee check.json
