@@ -11,7 +11,7 @@ become findings there, with fix steps.
   read-only cmdlets and registry reads (`internal/checks/windows*.go`). On macOS it runs macOS's
   own tools in their read-only forms (`fdesetup status`, `csrutil status`, `socketfilterfw
   --getglobalstate`, `log show`) and reads settings files (`internal/checks/macos*.go`). It never
-  changes the machine.
+  changes the machine — unless this device's own administrator allows fixes (below).
 - **No file contents leave the device**, only check results, the list of listening ports,
   installed program names and versions, disk, memory and uptime figures, and the events below (who signed in or tried to, from
   which address; who joined or left an admin group; what the antivirus found, with the file's path).
@@ -108,6 +108,34 @@ it is (the `diskspace` check judges the disks): every disk it checks with its si
 space; memory (total, available, swap or page files); and when the device last started. From
 `/proc/meminfo` and `/proc/stat` on Linux, `sysctl` and `vm_stat` on a Mac, and the same
 PowerShell run as the disks on Windows (`Win32_OperatingSystem`, `Win32_PageFileUsage`).
+
+## Fixes (off unless allowed on the device)
+
+From agent 0.5.0, the agent can apply a fix a person approved in Vigrix (Fix approvals). All of
+these must hold:
+
+- **On the device:** its administrator ran `sudo vigrix-agent fixes on` (or installed with
+  `--fixes`). Vigrix can never turn this on. `sudo vigrix-agent fixes off` stops it within a minute;
+  `--only fw-on,ssh-keys-only` allows only some; `vigrix-agent fixes status` shows it.
+- **In Vigrix:** active response is on for the device (Pro plan and up), and a person approved
+  that one fix.
+- **The fix is one of the agent's own.** Vigrix sends a fix action ID, never a command; an ID this
+  build doesn't know does nothing. Each action runs once per approval, one at a time.
+
+Every action first checks that the change is safe on this machine and refuses otherwise (nothing
+changed). It saves what it will touch in its state file before it changes anything, runs its check
+afterwards, and undoes the change if the check fails, if Vigrix can't be reached within 2 minutes
+afterwards (a change that cut the device off takes itself back), or if the agent stopped halfway.
+Only `internal/fixes` can change the machine; a test fails if any other package could.
+
+| Action | Fixes check | What it does | Refuses when | Undo |
+|---|---|---|---|---|
+| `ssh-keys-only` (Linux) | `ssh` | writes `/etc/ssh/sshd_config.d/00-vigrix.conf` (`PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `PermitRootLogin prohibit-password`), `sshd -t`, `systemctl reload ssh` (or `sshd`) | sshd_config doesn't include `sshd_config.d` first; neither root nor anyone in sudo, wheel or admin has a non-empty `authorized_keys`; the config is broken already; no systemd; a `00-vigrix.conf` not written by Vigrix | removes the file, reloads SSH |
+| `fw-on` (Linux) | `fw` | `ufw allow` for every port the device serves publicly now and SSH's ports, `ufw default deny incoming` if the default isn't deny, `ufw --force enable` | ufw missing or already on; firewalld running; nftables already drops incoming; over 100 ports | `ufw --force disable`, deletes the rules it added, restores `/etc/default/ufw` |
+| `upd-security` (Linux) | `upd` | Debian, Ubuntu: `apt-get update -q`, `unattended-upgrade`. Red Hat family: `dnf -y upgrade --security`. Never restarts the device | unattended-upgrades not installed (the agent installs no other software); unknown system; under 1 GB free | **none** — shown as "Can't be undone" before approval |
+
+The list is mirrored in the backend (`FIX_ACTIONS`, `src/services/fixActions.ts`), whose steps are
+what a person approves: change both together.
 
 ## Automatic updates
 

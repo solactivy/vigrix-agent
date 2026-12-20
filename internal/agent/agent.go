@@ -16,6 +16,7 @@ import (
 	"github.com/solactivy/vigrix-agent/internal/client"
 	"github.com/solactivy/vigrix-agent/internal/config"
 	"github.com/solactivy/vigrix-agent/internal/events"
+	"github.com/solactivy/vigrix-agent/internal/fixes"
 	"github.com/solactivy/vigrix-agent/internal/host"
 	"github.com/solactivy/vigrix-agent/internal/inventory"
 	"github.com/solactivy/vigrix-agent/internal/protocol"
@@ -45,6 +46,9 @@ func (m Machine) family() string {
 	}
 	return "linux"
 }
+
+// Family: the OS as the backend names it (linux | windows | macos).
+func (m Machine) Family() string { return m.family() }
 
 // identity: who the machine is, for enrollment and heartbeats.
 type identity struct {
@@ -171,6 +175,15 @@ type Agent struct {
 	StatePath  string
 	// Updater: how this installation updates itself (nil: it doesn't say).
 	Updater *Updater
+	// Fixes: how this installation applies approved fixes (fix.go); nil: it never does (the Docker image).
+	Fixes *fixes.Kit
+
+	osName string
+}
+
+// heartbeatRequest: "still here", and what Vigrix needs to know about updates and fixes.
+func (a *Agent) heartbeatRequest(st *State) protocol.HeartbeatRequest {
+	return protocol.HeartbeatRequest{Version: version.Version, OSName: a.osName, Update: a.updateStatus(st), Fixes: a.fixesStatus()}
 }
 
 // ErrUpdated: a newer version is in place (or staged for the next start): the
@@ -298,10 +311,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	cl := client.New(a.Config.Server, a.Config.Secret)
 	st := loadState(a.StatePath)
 	a.afterUpdate(st)
-	osName := inventory.ReadOSRelease(a.Machine.Host).PrettyName
+	a.osName = inventory.ReadOSRelease(a.Machine.Host).PrettyName
 	if a.Machine.windows() || a.Machine.mac() {
 		if me, err := identify(ctx, a.Machine); err == nil {
-			osName = me.osName
+			a.osName = me.osName
 		}
 	}
 
@@ -309,7 +322,13 @@ func (a *Agent) Run(ctx context.Context) error {
 	if !sleep(ctx, time.Duration(rand.Int64N(int64(startJitter)+1))) {
 		return nil
 	}
-	slog.Info("agent running", "version", version.Version, "device", a.Config.DeviceID, "server", a.Config.Server)
+	slog.Info("agent running", "version", version.Version, "device", a.Config.DeviceID, "server", a.Config.Server, "fixes", a.Config.Fixes && a.Fixes != nil)
+	// A fix it was working on when it stopped: undo or confirm, and report (fix.go).
+	if st.Fix != nil {
+		if err := a.fixTurn(ctx, cl, st, nil); err != nil {
+			return err
+		}
+	}
 
 	nextHeartbeat := time.Now()
 	nextReport := time.Now()
@@ -317,7 +336,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	for {
 		now := time.Now()
 		if !now.Before(nextHeartbeat) {
-			res, err := cl.Heartbeat(ctx, protocol.HeartbeatRequest{Version: version.Version, OSName: osName, Update: a.updateStatus(st)})
+			a.refreshConsent()
+			res, err := cl.Heartbeat(ctx, a.heartbeatRequest(st))
 			if errors.Is(err, client.ErrUnknownDevice) {
 				return err
 			}
@@ -326,9 +346,14 @@ func (a *Agent) Run(ctx context.Context) error {
 			} else {
 				if res.Config != a.Config.Remote {
 					a.Config.Remote = res.Config
-					if err := config.Save(a.ConfigPath, a.Config); err != nil {
+					// Only the intervals: `vigrix-agent fixes` may have changed the consent meanwhile.
+					if _, err := config.Update(a.ConfigPath, func(c *config.Config) { c.Remote = res.Config }); err != nil {
 						slog.Warn("could not store the new settings", "err", err)
 					}
+				}
+				// A fix first: an update restarts the agent.
+				if err := a.fixTurn(ctx, cl, st, res.Fixes); err != nil {
+					return err
 				}
 				if err := a.maybeUpdate(ctx, st, res.Update, now); err != nil {
 					return err

@@ -37,6 +37,15 @@ type HeartbeatRequest struct {
 	OSName  string `json:"osName,omitempty"`
 	// Update: whether this installation can update itself, and how the last try went (0.3.0+).
 	Update *UpdateStatus `json:"update,omitempty"`
+	// Fixes: whether this device's own administrator allowed fixes, and the
+	// fix actions this build knows (0.5.0+). Always sent: false + [] means none.
+	Fixes *FixesStatus `json:"fixes,omitempty"`
+}
+
+// FixesStatus: what Vigrix needs before it offers a fix. Actions is never nil.
+type FixesStatus struct {
+	Enabled bool     `json:"enabled"`
+	Actions []string `json:"actions"`
 }
 
 // UpdateStatus: what Vigrix shows next to the device's automatic-update switch.
@@ -55,6 +64,32 @@ type HeartbeatResponse struct {
 	// device. Just a version: the agent fetches it from its own repository's GitHub
 	// release and installs it only if the release key signed it (internal/update).
 	Update *UpdateOffer `json:"update,omitempty"`
+	// Fixes: an approved fix to apply (at most one) — only when this device
+	// allowed fixes and Vigrix's active response is on. Just ids: the agent
+	// runs only actions compiled into it (internal/fixes), never a command.
+	Fixes []FixOffer `json:"fixes,omitempty"`
+}
+
+// FixOffer: the fix's id in Vigrix, and which of the agent's own actions it is.
+type FixOffer struct {
+	ID     string `json:"id"`
+	Action string `json:"action"`
+}
+
+// Results of a fix (POST /fixes/:id/result).
+const (
+	FixApplied    = "applied"     // done, and the check passes on the device
+	FixFailed     = "failed"      // nothing changed
+	FixRolledBack = "rolled-back" // changed, then undone
+)
+
+// FixResultRequest is POST /fixes/:id/result, once, after POST /fixes/:id/start.
+type FixResultRequest struct {
+	Status string `json:"status"`
+	// Detail: one sentence for a person (≤ 500).
+	Detail string `json:"detail"`
+	// Log: what the agent did, step by step (≤ 50 lines). Never nil.
+	Log []string `json:"log"`
 }
 
 type UpdateOffer struct {

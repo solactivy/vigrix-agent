@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/solactivy/vigrix-agent/internal/protocol"
@@ -83,6 +84,26 @@ func (c *Client) Events(ctx context.Context, r protocol.EventsRequest) (protocol
 	var out protocol.EventsResponse
 	err := c.do(ctx, http.MethodPost, "/events", r, &out)
 	return out, err
+}
+
+// fixID: what Vigrix's fix ids look like. An id is put in a URL path, so
+// anything else is refused rather than escaped.
+var fixID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// StartFix tells Vigrix the agent begins an offered fix. Once per fix.
+func (c *Client) StartFix(ctx context.Context, id string) error {
+	if !fixID.MatchString(id) {
+		return fmt.Errorf("not a fix id: %q", id)
+	}
+	return c.do(ctx, http.MethodPost, "/fixes/"+id+"/start", struct{}{}, nil)
+}
+
+// FixResult reports how a started fix went. Once per fix.
+func (c *Client) FixResult(ctx context.Context, id string, r protocol.FixResultRequest) error {
+	if !fixID.MatchString(id) {
+		return fmt.Errorf("not a fix id: %q", id)
+	}
+	return c.do(ctx, http.MethodPost, "/fixes/"+id+"/result", r, nil)
 }
 
 // Unenroll tells Vigrix the agent is being uninstalled: the secret stops working.

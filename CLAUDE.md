@@ -15,13 +15,32 @@ make dist VERSION=0.1.0       # dist/: 6 binaries, SHA256SUMS, install.sh (Linux
 go test -tags e2e ./internal/agent/ -run E2E -v   # needs VIGRIX_E2E_SERVER + VIGRIX_E2E_TOKEN
 ```
 
-- **Read-only, always.** No check writes, deletes, installs or refreshes
-  anything (apt is `-s`, dnf `-C`). No listening socket, no remote command:
-  the backend may only change `protocol.Config` (intervals) and, when the
-  device's automatic updates are on, offer a newer VERSION NUMBER
-  (`HeartbeatResponse.Update`). The server URL is fixed at enrollment
-  (`config.CheckServer`: HTTPS only).
-- **Self-update** (`internal/update`, the one thing the agent writes outside
+- **Read-only, except approved fixes.** No check writes, deletes, installs or
+  refreshes anything (apt is `-s`, dnf `-C`). No listening socket, no remote
+  command: the backend may only change `protocol.Config` (intervals), offer a
+  newer VERSION NUMBER when the device's automatic updates are on
+  (`HeartbeatResponse.Update`), and offer an approved fix as an ID plus a fix
+  ACTION ID (`HeartbeatResponse.Fixes`). The server URL is fixed at
+  enrollment (`config.CheckServer`: HTTPS only).
+- **Fixes** (`internal/fixes`, `internal/agent/fix.go`; plan: vigrix-backend
+  `docs/fix-pickup-plan.md`): the ONLY code that changes the machine, through
+  `host.Writer` (`guard_test.go` fails if another package names it; cmd makes
+  the one Writer via `fixes.NewKit`, never in the container). Applied only
+  when the device's own admin allowed it (`config.Fixes`, `vigrix-agent fixes
+  on|off|status`, `install.sh --fixes`; read before every heartbeat, saved
+  with `config.Update` so the agent never writes back an old consent), the
+  build knows the action, and the id never ran here (`State.FixesDone`).
+  Actions: Precheck (refuse → `failed`, nothing changed), Apply (record in
+  `Backup` and `persist` BEFORE each change), the catalogue check must pass,
+  else Undo → `rolled-back`. Then a heartbeat must get through within
+  `confirmWithin` (2 min) or the change is undone. `State.Fix` holds the phase
+  (starting / applying / confirming / reporting): a crash halfway is undone at
+  the next start, never run twice; an unsent result waits there and blocks new
+  fixes. `upd-security` has no undo (`ErrNoUndo`). Linux only for now
+  (`fixes.IDs`). The backend mirrors the actions in `FIX_ACTIONS`
+  (`src/services/fixActions.ts`, steps shown before approval): change both
+  together; tests pin the ids. Ships in agent 0.5.0.
+- **Self-update** (`internal/update`, besides approved fixes the one thing it writes outside
   its own state): only from this repo's GitHub release, only a manifest
   signed by a key in `update/keys.go` (Ed25519; secret `AGENT_SIGNING_KEY`,
   `cmd/sign-release`), only a NEWER version, binary checked against the

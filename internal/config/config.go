@@ -30,6 +30,28 @@ type Config struct {
 	Secret   string          `json:"secret"`
 	Kind     string          `json:"kind"`
 	Remote   protocol.Config `json:"remote"`
+	// Fixes: this device's own administrator allowed approved fixes
+	// (`vigrix-agent fixes on`). Set only on the device — like Server, the
+	// backend can never change it.
+	Fixes bool `json:"fixes,omitempty"`
+	// FixesOnly: if set, only these fix actions (`fixes on --only a,b`).
+	FixesOnly []string `json:"fixesOnly,omitempty"`
+}
+
+// FixAllowed: whether this device's administrator allows the fix action id.
+func (c *Config) FixAllowed(id string) bool {
+	if !c.Fixes {
+		return false
+	}
+	if len(c.FixesOnly) == 0 {
+		return true
+	}
+	for _, a := range c.FixesOnly {
+		if a == id {
+			return true
+		}
+	}
+	return false
 }
 
 // ErrNotEnrolled: no config file yet.
@@ -60,6 +82,22 @@ func Save(path string, c *Config) error {
 		return err
 	}
 	return WriteFileAtomic(path, b)
+}
+
+// Update changes the file in place: it reads what is there now, lets change
+// edit it and writes it back. The running agent and `vigrix-agent fixes`
+// both write this file — neither may write back an older copy of the other's
+// settings.
+func Update(path string, change func(*Config)) (*Config, error) {
+	c, err := Load(path)
+	if err != nil {
+		return nil, err
+	}
+	change(c)
+	if err := Save(path, c); err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 // PrepareDir creates dir for the agent's own files: 0700 on Linux; on

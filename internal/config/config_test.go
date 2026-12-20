@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"testing"
 )
@@ -53,11 +54,44 @@ func TestSaveLoad(t *testing.T) {
 		}
 	}
 	got, err := Load(p)
-	if err != nil || *got != *c {
+	if err != nil || !reflect.DeepEqual(got, c) {
 		t.Fatalf("Load = %+v, %v", got, err)
 	}
 	os.WriteFile(p, []byte(`{"server":"https://x"}`), 0o600)
 	if _, err := Load(p); err == nil {
 		t.Fatal("incomplete config should fail")
+	}
+}
+
+func TestFixConsent(t *testing.T) {
+	c := &Config{}
+	if c.FixAllowed("fw-on") {
+		t.Fatal("fixes are off unless the device's admin turned them on")
+	}
+	c.Fixes = true
+	if !c.FixAllowed("fw-on") || !c.FixAllowed("ssh-keys-only") {
+		t.Fatal("on, without a list: every action")
+	}
+	c.FixesOnly = []string{"fw-on"}
+	if !c.FixAllowed("fw-on") || c.FixAllowed("ssh-keys-only") {
+		t.Fatal("--only limits the actions")
+	}
+}
+
+// Update keeps what another writer changed meanwhile: the agent storing new
+// intervals must not undo `vigrix-agent fixes off`.
+func TestUpdateKeepsOtherFields(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "agent.json")
+	if err := Save(p, &Config{Server: "https://v.example", DeviceID: "dev-1", Secret: "vgds_x", Fixes: true}); err != nil {
+		t.Fatal(err)
+	}
+	stale, _ := Load(p)
+	if _, err := Update(p, func(c *Config) { c.Fixes = false }); err != nil { // the CLI
+		t.Fatal(err)
+	}
+	stale.Remote.HeartbeatSeconds = 90
+	got, err := Update(p, func(c *Config) { c.Remote = stale.Remote }) // the agent, holding an old copy
+	if err != nil || got.Fixes || got.Remote.HeartbeatSeconds != 90 {
+		t.Fatalf("got %+v, %v", got, err)
 	}
 }

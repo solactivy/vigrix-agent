@@ -8,6 +8,7 @@ import (
 	"github.com/solactivy/vigrix-agent/internal/checks"
 	"github.com/solactivy/vigrix-agent/internal/config"
 	"github.com/solactivy/vigrix-agent/internal/events"
+	"github.com/solactivy/vigrix-agent/internal/fixes"
 	"github.com/solactivy/vigrix-agent/internal/protocol"
 )
 
@@ -32,6 +33,12 @@ type State struct {
 	Pending []protocol.Event `json:"pending,omitempty"`
 	// Update: the last self-update tried, until the agent runs that version.
 	Update *UpdateTry `json:"update,omitempty"`
+	// Fix: the fix being applied (fix.go), from before its first change until
+	// Vigrix has its result. Written before every step: a crash halfway is
+	// undone at the next start, never run twice.
+	Fix *FixRun `json:"fix,omitempty"`
+	// FixesDone: fixes finished here (newest last, at most 100) — never applied again.
+	FixesDone []string `json:"fixesDone,omitempty"`
 }
 
 // UpdateTry: a version the agent tried to update to, and why it didn't work (if it didn't).
@@ -128,4 +135,48 @@ func (s *State) firstSeen(now time.Time) (func(string) time.Time, func()) {
 		}
 	}
 	return get, done
+}
+
+// FixRun: one fix, from its start to Vigrix having its result.
+type FixRun struct {
+	ID     string `json:"id"`
+	Action string `json:"action"`
+	// Phase: starting (nothing changed yet) · applying (may have changed
+	// things: undo at the next start) · confirming (changed; Vigrix must be
+	// reached by Deadline, else undo) · reporting (Result waits to be sent).
+	Phase    string                     `json:"phase"`
+	Deadline time.Time                  `json:"deadline,omitempty"`
+	Backup   fixes.Backup               `json:"backup"`
+	Log      []string                   `json:"log,omitempty"`
+	Result   *protocol.FixResultRequest `json:"result,omitempty"`
+}
+
+const maxFixesDone = 100
+
+func (s *State) fixDone(id string) bool {
+	for _, d := range s.FixesDone {
+		if d == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *State) markFixDone(id string) {
+	if s.fixDone(id) {
+		return
+	}
+	s.FixesDone = append(s.FixesDone, id)
+	if len(s.FixesDone) > maxFixesDone {
+		s.FixesDone = s.FixesDone[len(s.FixesDone)-maxFixesDone:]
+	}
+}
+
+// FixInProgress: the fix this device is working on, in words ("" when none) — for `vigrix-agent fixes status`.
+func FixInProgress(statePath string) string {
+	st := loadState(statePath)
+	if st.Fix == nil {
+		return ""
+	}
+	return st.Fix.Action + " (" + st.Fix.ID + "): " + st.Fix.Phase
 }

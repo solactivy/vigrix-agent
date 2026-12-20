@@ -3,6 +3,7 @@
 //	vigrix-agent enroll --server https://vigrix.example.com [--kind server|workstation]   (token in $VIGRIX_TOKEN or --token)
 //	vigrix-agent run [--container]
 //	vigrix-agent check [--container]    print what the agent would report, send nothing
+//	vigrix-agent fixes on [--only a,b] | off | status   allow approved fixes on this device (or not)
 //	vigrix-agent uninstall              tell Vigrix and forget the device's secret
 //	vigrix-agent apply-update           Linux, the systemd unit's ExecStartPre: install a staged, signed update
 //	vigrix-agent version
@@ -59,6 +60,8 @@ func main() {
 		err = runService(ctx, os.Args[2:])
 	case "check":
 		err = cmdCheck(ctx, os.Args[2:])
+	case "fixes":
+		err = cmdFixes(os.Args[2:])
 	case "uninstall":
 		err = cmdUninstall(ctx, os.Args[2:])
 	case "apply-update":
@@ -95,11 +98,13 @@ func main() {
 var errUsage = errors.New("usage")
 
 func usage() {
-	fmt.Fprint(os.Stderr, `Vigrix agent `+version.Version+` — read-only security checks for this machine (Linux, Windows, macOS).
+	fmt.Fprint(os.Stderr, `Vigrix agent `+version.Version+` — read-only security checks for this machine (Linux, Windows, macOS);
+fixes only when you allow them here (vigrix-agent fixes on) and a person approved them in Vigrix.
 
   vigrix-agent enroll --server URL [--kind server|workstation]   token from $VIGRIX_TOKEN or --token
   vigrix-agent run [--container]
   vigrix-agent check [--container]   print what would be reported; sends nothing
+  vigrix-agent fixes on|off|status   allow fixes a person approved in Vigrix on this device (off by default)
   vigrix-agent apply-update          (Linux, run by systemd) install a staged, signed update
   vigrix-agent uninstall
   vigrix-agent version
@@ -217,7 +222,7 @@ func cmdRun(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	a := &agent.Agent{Machine: m, Config: c, ConfigPath: *cfgPath, StatePath: agent.StatePathFor(*cfgPath), Updater: updater(*container)}
+	a := &agent.Agent{Machine: m, Config: c, ConfigPath: *cfgPath, StatePath: agent.StatePathFor(*cfgPath), Updater: updater(*container), Fixes: fixKit(m)}
 	return a.Run(ctx)
 }
 
