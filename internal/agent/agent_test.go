@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -213,5 +214,29 @@ func TestSendEvents(t *testing.T) {
 	a.sendEvents(ctx, cl, st, time.Now())
 	if len(st.Pending) != 0 {
 		t.Fatalf("refused batch kept: %+v", st.Pending)
+	}
+}
+
+// The report's containers: absent when the agent can't look (Vigrix keeps what
+// it knew), an empty list when Docker runs nothing (Vigrix marks them stopped).
+func TestCollectContainers(t *testing.T) {
+	ctx := context.Background()
+	m := Machine{Host: &host.Fake{}, OS: "linux"}
+	if rep := Collect(ctx, m, "server", nil, time.Now()); rep.Containers != nil {
+		t.Fatalf("no Docker: containers must be absent, got %v", *rep.Containers)
+	}
+	f := &host.Fake{DockerAPI: map[string]string{"/containers/json": "[]"}}
+	rep := Collect(ctx, Machine{Host: f, OS: "linux"}, "server", nil, time.Now())
+	if rep.Containers == nil || len(*rep.Containers) != 0 {
+		t.Fatalf("nothing running: want an empty list, got %v", rep.Containers)
+	}
+	b, _ := json.Marshal(rep)
+	if !strings.Contains(string(b), `"containers":[]`) {
+		t.Fatalf("the empty list must be sent: %s", b)
+	}
+	f.DockerAPI = map[string]string{"/containers/json": `[{"Id":"c1","Names":["/web"],"Image":"nginx"}]`, "/containers/c1/json": `{"HostConfig":{"Privileged":true}}`}
+	rep = Collect(ctx, Machine{Host: f, OS: "linux"}, "server", nil, time.Now())
+	if rep.Containers == nil || len(*rep.Containers) != 1 || !(*rep.Containers)[0].Privileged {
+		t.Fatalf("one privileged container: %+v", rep.Containers)
 	}
 }

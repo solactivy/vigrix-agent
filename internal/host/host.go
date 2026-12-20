@@ -41,6 +41,10 @@ type Host interface {
 	// Statfs: size and free space of the file system holding path (statfs(2)).
 	// ErrNoTool where the OS has none (Windows: the checks ask PowerShell).
 	Statfs(path string) (Space, error)
+	// Docker: one GET on the Docker Engine API over its unix socket — the
+	// only method there is, so the agent can read Docker but never control it.
+	// ErrNoTool when there is no Docker here (and always in the container).
+	Docker(ctx context.Context, path string) ([]byte, error)
 }
 
 // Space of one file system, in bytes and inodes. Avail is what programs that

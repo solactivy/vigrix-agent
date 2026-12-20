@@ -80,6 +80,18 @@ go test -tags e2e ./internal/agent/ -run E2E -v   # needs VIGRIX_E2E_SERVER + VI
   (`src/services/agentChecks.ts`) — that is where title, severity and advice
   live. When a check can't tell, it reports `skipped` with the reason; never a
   guess. Details are plain sentences a non-expert understands, ≤ 500 chars.
+  The `docker` check (Linux) judges the host's running containers, read once
+  per report by `inventory.DockerContainers` through `host.Docker` (a GET on
+  the Docker API socket — the Host has no other Docker method, so the agent
+  can read Docker but never control it; never the `docker` CLI; `Fake.DockerAPI`
+  in tests). It fails when a container holds host-level power (`--privileged`,
+  the Docker socket mounted, or the host network → `Container.Dangerous`). In
+  the container image it skips (install on the host). `ChecksRequest.Containers`
+  is a POINTER: absent = could not look (Vigrix keeps what it knew), `[]` =
+  Docker runs nothing (Vigrix marks them stopped). Each container carries its
+  ports (published first, each once) and Compose project; the backend makes
+  them container assets and raises `r-container-priv` when one starts with
+  host-level power (agent 0.6.0).
 - **Events** (`internal/events`, every `eventsEverySeconds`): sshd sign-ins
   (journald cursor, else the auth log by offset), the Windows Security log by
   record id (ONE PowerShell run per look, which also reads Administrators and

@@ -148,6 +148,7 @@ func Collect(ctx context.Context, m Machine, kind string, st *State, now time.Ti
 		env.Listening = inventory.Listening(m.Host)
 		env.Processes = inventory.Processes(m.Host)
 		software = inventory.Software(ctx, m.Host)
+		env.Containers, env.DockerSkip = inventory.DockerContainers(ctx, m.Host, m.Container)
 	}
 	var done func()
 	if st != nil {
@@ -159,12 +160,15 @@ func Collect(ctx context.Context, m Machine, kind string, st *State, now time.Ti
 	if done != nil {
 		done()
 	}
-	return protocol.ChecksRequest{
-		Checks:    results,
-		Software:  software,
-		Listening: env.Listening,
-		System:    system,
+	rep := protocol.ChecksRequest{Checks: results, Software: software, Listening: env.Listening, System: system}
+	if env.DockerSkip == "" && env.Family == "linux" {
+		cs := env.Containers
+		if cs == nil {
+			cs = []protocol.Container{} // Docker runs nothing: say so, so Vigrix marks what stopped
+		}
+		rep.Containers = &cs
 	}
+	return rep
 }
 
 // Agent is one enrolled device at work.

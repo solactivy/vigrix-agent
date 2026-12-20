@@ -13,7 +13,9 @@ become findings there, with fix steps.
   --getglobalstate`, `log show`) and reads settings files (`internal/checks/macos*.go`). It never
   changes the machine — unless this device's own administrator allows fixes (below).
 - **No file contents leave the device**, only check results, the list of listening ports,
-  installed program names and versions, disk, memory and uptime figures, and the events below (who signed in or tried to, from
+  installed program names and versions, disk, memory and uptime figures, the running Docker
+  containers (name, image, ports, Compose project, and whether they hold power over the host — never
+  their files, environment or logs), and the events below (who signed in or tried to, from
   which address; who joined or left an admin group; what the antivirus found, with the file's path).
   Never a password, never a log file.
 - **Dependencies:** the Linux and macOS binaries are Go's standard library only. The Windows binary adds
@@ -36,6 +38,7 @@ become findings there, with fix steps.
 | `disk` Disk encryption | the root file system isn't on dm-crypt (LUKS), on a workstation | Warning on servers |
 | `diskspace` Free disk space | a local file system has under 5 % **and** under 20 GB free, nothing at all, or under 5 % of its inodes | Under 10 % and under 50 GB is a warning. Every disk file system once (ext4, xfs, btrfs, ZFS pools …), from `/proc/1/mountinfo` and `statfs`; not tmpfs, snaps, containers' layers, network shares or the EFI partition. Works in the container too |
 | `boot` Secure Boot | off, on a workstation | Doesn't apply without UEFI |
+| `docker` Container privileges | a running container is `--privileged`, has the Docker socket mounted, or uses the host network | From 0.6.0. Reads Docker's API socket with GET only — never the `docker` CLI, never a change. Skipped without Docker, and in the agent's own container |
 
 ### Windows (10, 11, Server 2016 and newer)
 

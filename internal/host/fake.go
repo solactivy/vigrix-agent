@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"path"
 	"sort"
@@ -21,6 +22,8 @@ type Fake struct {
 	ModTimes map[string]time.Time
 	// Disks: statfs answers by path (exactly); any other path has none.
 	Disks map[string]Space
+	// DockerAPI: Docker API answers by path ("/containers/json"); nil: no Docker here.
+	DockerAPI map[string]string
 }
 
 func (f *Fake) fs() fstest.MapFS {
@@ -97,4 +100,14 @@ func (f *Fake) Statfs(p string) (Space, error) {
 		return d, nil
 	}
 	return Space{}, &fs.PathError{Op: "statfs", Path: p, Err: fs.ErrNotExist}
+}
+
+func (f *Fake) Docker(_ context.Context, p string) ([]byte, error) {
+	if f.DockerAPI == nil {
+		return nil, ErrNoTool
+	}
+	if b, ok := f.DockerAPI[p]; ok {
+		return []byte(b), nil
+	}
+	return nil, errors.New("docker API " + p + ": HTTP 404")
 }

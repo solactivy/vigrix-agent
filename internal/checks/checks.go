@@ -39,7 +39,12 @@ type Env struct {
 	// Container: running in the Docker image, reading the host at /host.
 	// Host commands can't run there.
 	Container bool
-	Now       time.Time
+	// Containers: the host's Docker containers and how they run (Linux; the
+	// docker check judges them). DockerSkip: why they could not be read, when
+	// they couldn't — the docker check then reports "skipped" with it.
+	Containers []protocol.Container
+	DockerSkip string
+	Now        time.Time
 	// FirstSeen: when the agent first saw something (a pending update), from
 	// its state; it remembers keys it hasn't seen. Nil: no memory (check).
 	FirstSeen func(key string) time.Time
@@ -76,6 +81,7 @@ func Linux() []Check {
 		{"disk", DiskEncryption},
 		{"diskspace", DiskSpace},
 		{"boot", SecureBoot},
+		{"docker", Docker},
 	}
 }
 

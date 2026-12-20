@@ -129,6 +129,38 @@ type ListeningPort struct {
 	Public bool `json:"public"`
 }
 
+// Container is a Docker container on the host and how it runs — enough to tell
+// whether it holds dangerous power over the host (privileged, the Docker socket
+// mounted, or the host network). Read-only: the agent never controls Docker.
+type Container struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Image       string `json:"image"`
+	Privileged  bool   `json:"privileged"`
+	SocketMount bool   `json:"socketMount"`
+	HostNetwork bool   `json:"hostNetwork"`
+	// Reasons: human labels for why it counts as privileged
+	// ("--privileged", "Docker socket mounted", "host network").
+	Reasons []string `json:"reasons,omitempty"`
+	// Ports: what it exposes, published ones first (at most 50).
+	Ports []ContainerPort `json:"ports,omitempty"`
+	// Project: its Docker Compose project, when it has one.
+	Project string `json:"project,omitempty"`
+}
+
+// ContainerPort: a port of a container. Published: the host port it is
+// reachable on (0: not published); Address: the host address it is bound to.
+type ContainerPort struct {
+	Port      int    `json:"port"`
+	Published int    `json:"published,omitempty"`
+	Proto     string `json:"proto"`
+	Address   string `json:"address,omitempty"`
+}
+
+// Dangerous: the container holds host-level power — a break-out from it is a
+// break-out onto the host. The backend decides the same way (agentChecks.ts).
+func (c Container) Dangerous() bool { return c.Privileged || c.SocketMount || c.HostNetwork }
+
 // ChecksRequest is POST /checks: the whole picture, not a delta.
 type ChecksRequest struct {
 	Checks    []CheckResult   `json:"checks"`
@@ -136,6 +168,11 @@ type ChecksRequest struct {
 	Listening []ListeningPort `json:"listening"`
 	// System: disks, memory and uptime, for the device's System tab (0.4.0+).
 	System *SystemInfo `json:"system,omitempty"`
+	// Containers: the running Docker containers on this host (0.6.0+, Linux).
+	// Absent (nil): the agent could not look (no Docker, or the container
+	// image) — Vigrix keeps what it knew. An empty list: Docker runs nothing,
+	// so every container Vigrix knew on this host has stopped.
+	Containers *[]Container `json:"containers,omitempty"`
 }
 
 // SystemInfo is shown on the device as it is; the disk-space check judges the disks.
@@ -230,10 +267,11 @@ type EventsResponse struct {
 
 // Backend limits (parseChecks in the backend): longer lists are refused.
 const (
-	MaxChecks    = 200
-	MaxSoftware  = 2000
-	MaxListening = 500
-	MaxDetail    = 500
-	MaxEvents    = 500
-	MaxDisks     = 50
+	MaxChecks     = 200
+	MaxSoftware   = 2000
+	MaxListening  = 500
+	MaxDetail     = 500
+	MaxEvents     = 500
+	MaxDisks      = 50
+	MaxContainers = 500
 )
