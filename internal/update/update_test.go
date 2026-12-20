@@ -233,7 +233,8 @@ func TestStageAndApply(t *testing.T) {
 	if err := Stage(release(t, key, "0.4.0", []byte("new")), stage, "0.3.0"); err != nil {
 		t.Fatal(err)
 	}
-	if fi, _ := os.Stat(stage); fi.Mode().Perm() != 0o700 {
+	// Staging is Linux's (Windows has no such mode bits).
+	if fi, _ := os.Stat(stage); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700 {
 		t.Errorf("stage dir %v", fi.Mode())
 	}
 	if v, err := Apply(stage, exe, "0.3.0", result); v != "0.4.0" || err != nil {
