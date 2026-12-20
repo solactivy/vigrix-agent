@@ -110,10 +110,13 @@ func TestMacDiskSpace(t *testing.T) {
 }
 
 func TestWinDiskSpace(t *testing.T) {
+	sys := func(disks string) string {
+		return `{"disks":` + disks + `,"memTotalKB":"16777216","memFreeKB":"8388608","boot":""}`
+	}
 	two := `[{"drive":"C:","size":"127381999616","free":"3221225472"},{"drive":"D:","size":"536870912000","free":"429496729600"}]`
-	expect(t, "C: full", WinDiskSpace(ctx, winEnv(ps1(winSpaceScript, two), "server")), protocol.Fail, "C: is 97% full (3.0 GB free of 119 GB)")
+	expect(t, "C: full", WinDiskSpace(ctx, winEnv(ps1(winSystemScript, sys(two)), "server")), protocol.Fail, "C: is 97% full (3.0 GB free of 119 GB)")
 	one := `{"drive":"C:","size":"127381999616","free":"63690999808"}` // 5.1 prints one item as an object
-	expect(t, "one drive", WinDiskSpace(ctx, winEnv(ps1(winSpaceScript, one), "workstation")), protocol.Pass, "C: is 50% full (59 GB free).")
-	expect(t, "no drives", WinDiskSpace(ctx, winEnv(ps1(winSpaceScript, `null`), "server")), protocol.Skipped, "No local disk")
+	expect(t, "one drive", WinDiskSpace(ctx, winEnv(ps1(winSystemScript, sys(one)), "workstation")), protocol.Pass, "C: is 50% full (59 GB free).")
+	expect(t, "no drives", WinDiskSpace(ctx, winEnv(ps1(winSystemScript, sys(`null`)), "server")), protocol.Skipped, "No local disk")
 	expect(t, "no PowerShell", WinDiskSpace(ctx, winEnv(&host.Fake{}, "server")), protocol.Skipped, "PowerShell")
 }

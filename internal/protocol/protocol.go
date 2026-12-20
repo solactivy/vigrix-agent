@@ -99,6 +99,34 @@ type ChecksRequest struct {
 	Checks    []CheckResult   `json:"checks"`
 	Software  []Software      `json:"software,omitempty"`
 	Listening []ListeningPort `json:"listening"`
+	// System: disks, memory and uptime, for the device's System tab (0.4.0+).
+	System *SystemInfo `json:"system,omitempty"`
+}
+
+// SystemInfo is shown on the device as it is; the disk-space check judges the disks.
+type SystemInfo struct {
+	Disks  []Disk  `json:"disks"`
+	Memory *Memory `json:"memory,omitempty"`
+	// BootedAt: when the device last started (RFC 3339, UTC).
+	BootedAt string `json:"bootedAt,omitempty"`
+}
+
+// Disk is one local file system, in bytes. Used + Avail can be less than
+// Total: the root reserve of ext4 counts as neither.
+type Disk struct {
+	Mount string `json:"mount"` // "/", "/var", "C:", "the startup disk"
+	Total uint64 `json:"total"`
+	Used  uint64 `json:"used"`
+	Avail uint64 `json:"avail"`
+}
+
+// Memory in bytes. Available: what programs can still get without swapping.
+// Swap: the swap space (Windows: the page files).
+type Memory struct {
+	Total     uint64 `json:"total"`
+	Available uint64 `json:"available"`
+	SwapTotal uint64 `json:"swapTotal,omitempty"`
+	SwapUsed  uint64 `json:"swapUsed,omitempty"`
 }
 
 type ChecksResponse struct {
@@ -172,4 +200,5 @@ const (
 	MaxListening = 500
 	MaxDetail    = 500
 	MaxEvents    = 500
+	MaxDisks     = 50
 )

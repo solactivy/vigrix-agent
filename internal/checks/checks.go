@@ -43,6 +43,8 @@ type Env struct {
 	// FirstSeen: when the agent first saw something (a pending update), from
 	// its state; it remembers keys it hasn't seen. Nil: no memory (check).
 	FirstSeen func(key string) time.Time
+	// sys: disks, memory and uptime, read once per report (system.go).
+	sys *systemRead
 }
 
 type Check struct {

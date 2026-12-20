@@ -150,6 +150,7 @@ func Collect(ctx context.Context, m Machine, kind string, st *State, now time.Ti
 		env.ExpectedPorts = st.observe(env.Listening, now)
 		env.FirstSeen, done = st.firstSeen(now)
 	}
+	system := checks.ReadSystem(ctx, env) // first: the disk-space check uses the same reading
 	results := checks.RunAll(ctx, env)
 	if done != nil {
 		done()
@@ -158,6 +159,7 @@ func Collect(ctx context.Context, m Machine, kind string, st *State, now time.Ti
 		Checks:    results,
 		Software:  software,
 		Listening: env.Listening,
+		System:    system,
 	}
 }
 

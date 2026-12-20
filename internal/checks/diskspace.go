@@ -143,10 +143,13 @@ var diskFS = map[string]bool{
 // Mount points below these are someone else's copies of a disk already counted.
 var skipMounts = []string{"/snap/", "/var/lib/docker/", "/var/lib/containers/", "/var/lib/kubelet/", "/run/", "/proc/", "/sys/", "/dev/"}
 
-// DiskSpace (Linux): every local disk file system, once each. /proc/1/mountinfo
+// DiskSpace (Linux): every local disk file system once (linuxVolumes).
+func DiskSpace(ctx context.Context, e *Env) protocol.CheckResult { return spaceCheck(ctx, e, "") }
+
+// linuxVolumes: every local disk file system, once each. /proc/1/mountinfo
 // is the host's view, also from the container (--pid host) and from inside
 // systemd's sandbox; /proc/self/mountinfo where that can't be read.
-func DiskSpace(_ context.Context, e *Env) protocol.CheckResult {
+func linuxVolumes(e *Env) ([]volume, string) {
 	var info []byte
 	var err error
 	for _, p := range []string{"/proc/1/mountinfo", "/proc/self/mountinfo"} {
@@ -155,7 +158,7 @@ func DiskSpace(_ context.Context, e *Env) protocol.CheckResult {
 		}
 	}
 	if err != nil {
-		return result(protocol.Skipped, "The mounted file systems could not be read.")
+		return nil, "The mounted file systems could not be read."
 	}
 	seen := map[string]bool{}
 	var vols []volume
@@ -182,7 +185,16 @@ func DiskSpace(_ context.Context, e *Env) protocol.CheckResult {
 		seen[key] = true
 		vols = append(vols, volume{name: m.mount, space: s})
 	}
-	return judgeSpace(vols, "")
+	return vols, ""
+}
+
+// spaceCheck: the disks as read once for this report (Env.system), judged.
+func spaceCheck(ctx context.Context, e *Env, note string) protocol.CheckResult {
+	r := e.system(ctx)
+	if r.why != "" {
+		return result(protocol.Skipped, "%s", r.why)
+	}
+	return judgeSpace(r.vols, note)
 }
 
 func skipped(mount string) bool {
@@ -236,46 +248,22 @@ func unescapeMount(s string) string {
 
 // ── macOS ───────────────────────────────────────────────────────────────────
 
-// MacDiskSpace: the startup disk. Its volumes share one APFS container, and
+// MacDiskSpace: the startup disk (macVolumes).
+func MacDiskSpace(ctx context.Context, e *Env) protocol.CheckResult {
+	return spaceCheck(ctx, e, " macOS may also free some \"purgeable\" space (caches, iCloud copies) on its own, so Finder can show a little more.")
+}
+
+// macVolumes: the startup disk. Its volumes share one APFS container, and
 // the Data volume (/System/Volumes/Data) is where everything written lives.
 // External disks (/Volumes) are left out: a full backup disk is normal.
-func MacDiskSpace(_ context.Context, e *Env) protocol.CheckResult {
+func macVolumes(e *Env) ([]volume, string) {
 	for _, p := range []string{"/System/Volumes/Data", "/"} {
 		if s, err := e.Host.Statfs(p); err == nil && s.Total > 0 {
-			return judgeSpace([]volume{{name: "the startup disk", space: s}},
-				" macOS may also free some \"purgeable\" space (caches, iCloud copies) on its own, so Finder can show a little more.")
+			return []volume{{name: "the startup disk", space: s}}, ""
 		}
 	}
-	return result(protocol.Skipped, "The startup disk could not be measured.")
+	return nil, "The startup disk could not be measured."
 }
 
-// ── Windows ─────────────────────────────────────────────────────────────────
-
-// Local fixed disks (DriveType 3): not removable, network or optical drives.
-const winSpaceScript = `
-@(Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {
-  [ordered]@{ drive = [string]$_.DeviceID; size = [string]$_.Size; free = [string]$_.FreeSpace } })
-`
-
-// WinDiskSpace: every local fixed drive (C:, D: …).
-func WinDiskSpace(ctx context.Context, e *Env) protocol.CheckResult {
-	var j host.List[struct {
-		Drive string `json:"drive"`
-		Size  string `json:"size"` // strings: 5.1 prints UInt64 as numbers JSON may round
-		Free  string `json:"free"`
-	}]
-	if r, ok := ps(ctx, e, winSpaceScript, &j); !ok {
-		return r
-	}
-	var vols []volume
-	for _, d := range j {
-		total, err1 := strconv.ParseUint(d.Size, 10, 64)
-		free, err2 := strconv.ParseUint(d.Free, 10, 64)
-		if err1 != nil || err2 != nil || total < spaceMinSize || d.Drive == "" {
-			continue
-		}
-		// Windows has no reserve for administrators: free is what anyone may use.
-		vols = append(vols, volume{name: d.Drive, space: host.Space{Total: total, Free: free, Avail: free}})
-	}
-	return judgeSpace(vols, "")
-}
+// WinDiskSpace: every local fixed drive (C:, D: …), from winSystemScript.
+func WinDiskSpace(ctx context.Context, e *Env) protocol.CheckResult { return spaceCheck(ctx, e, "") }

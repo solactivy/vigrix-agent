@@ -13,7 +13,7 @@ become findings there, with fix steps.
   --getglobalstate`, `log show`) and reads settings files (`internal/checks/macos*.go`). It never
   changes the machine.
 - **No file contents leave the device**, only check results, the list of listening ports,
-  installed program names and versions, and the events below (who signed in or tried to, from
+  installed program names and versions, disk, memory and uptime figures, and the events below (who signed in or tried to, from
   which address; who joined or left an admin group; what the antivirus found, with the file's path).
   Never a password, never a log file.
 - **Dependencies:** the Linux and macOS binaries are Go's standard library only. The Windows binary adds
@@ -100,6 +100,14 @@ unusual (`src/services/agentEvents.ts`).
 The first look only learns where the logs end and who the admins are: no history is sent.
 Unsent events wait in the state file (at most 500) until Vigrix answers. Other antivirus and EDR
 products (CrowdStrike, SentinelOne …) report to their own consoles; the agent only sees that they run.
+
+## System
+
+With every check report the agent also sends what Vigrix shows on the device's **System** tab, as
+it is (the `diskspace` check judges the disks): every disk it checks with its size, used and free
+space; memory (total, available, swap or page files); and when the device last started. From
+`/proc/meminfo` and `/proc/stat` on Linux, `sysctl` and `vm_stat` on a Mac, and the same
+PowerShell run as the disks on Windows (`Win32_OperatingSystem`, `Win32_PageFileUsage`).
 
 ## Automatic updates
 

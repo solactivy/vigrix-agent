@@ -28,6 +28,7 @@ jobs:
           ./dist/vigrix-agent-linux-amd64 check | tee /tmp/check.json
           grep -q '"id": "fw"' /tmp/check.json
           grep -A3 '"id": "diskspace"' /tmp/check.json | grep -q '"status": "pass"\|"status": "warn"\|"status": "fail"'
+          python3 -c 'import json; s = json.load(open("/tmp/check.json"))["system"]; print(s); assert s["disks"] and s["memory"]["total"] > 0 and s["bootedAt"]'
       - name: Self-update through systemd — staged, checked again by the installed binary, in place before the start
         # A throwaway key only this test build trusts (-X …update.extraKey); the
         # agent's server is unreachable, so it just runs and retries.
@@ -107,6 +108,8 @@ jobs:
           $r = Get-Content check.json -Raw | ConvertFrom-Json
           if ($r.checks.Count -ne 13) { throw "expected 13 checks, got $($r.checks.Count)" }
           if ($r.software.Count -lt 1) { throw 'no software found' }
+          $r.system | ConvertTo-Json -Depth 4
+          if (-not $r.system.disks -or $r.system.memory.total -le 0 -or -not $r.system.bootedAt) { throw 'no disks, memory or boot time' }
           # A script whose output the agent can't read is our bug, whatever the machine.
           $bad = @($r.checks | Where-Object { $_.detail -match 'PowerShell output|printed nothing|does not parse' })
           if ($bad) { $bad | Format-List; throw 'the agent could not read a script''s output' }
@@ -162,6 +165,9 @@ jobs:
           assert ids == want, ids
           space = next(c for c in r["checks"] if c["id"] == "diskspace")
           assert space["status"] != "skipped", space
+          s = r["system"]
+          print(s)
+          assert s["disks"] and s["memory"]["total"] > 0 and 0 < s["memory"]["available"] <= s["memory"]["total"] and s["bootedAt"], s
           # A tool whose output the agent can't read is our bug, whatever the machine.
           bad = [c for c in r["checks"] if any(w in c["detail"] for w in ("doesn't know", "did not answer", "not on this Mac"))]
           assert not bad, bad
