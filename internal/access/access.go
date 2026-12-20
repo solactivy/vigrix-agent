@@ -26,7 +26,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/netip"
-	"path/filepath"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -84,12 +84,12 @@ func New(h host.Host, w host.Writer, dir string) *Tunnel {
 	return &Tunnel{h: h, w: w, dir: dir}
 }
 
-func (t *Tunnel) keyPath() string   { return filepath.Join(t.dir, "access.key") }
-func (t *Tunnel) confPath() string  { return filepath.Join(t.dir, "access.conf") }
-func (t *Tunnel) rulesPath() string { return filepath.Join(t.dir, "access.nft") }
+func (t *Tunnel) keyPath() string   { return path.Join(t.dir, "access.key") }
+func (t *Tunnel) confPath() string  { return path.Join(t.dir, "access.conf") }
+func (t *Tunnel) rulesPath() string { return path.Join(t.dir, "access.nft") }
 
 // WantPath: the tunnel last set up, for `vigrix-agent access status`.
-func WantPath(dir string) string { return filepath.Join(dir, "access.json") }
+func WantPath(dir string) string { return path.Join(dir, "access.json") }
 
 // Err: why the tunnel could not be set up last time ("" when it could).
 func (t *Tunnel) Err() string { return t.err }
