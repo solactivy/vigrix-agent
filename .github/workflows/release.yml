@@ -2,6 +2,8 @@ name: Release
 
 # Push a tag vX.Y.Z to release that version:
 #   - binaries for Linux, Windows and macOS (amd64, arm64), SHA256SUMS,
+#     release-manifest.txt + .sig (signed with the secret AGENT_SIGNING_KEY:
+#     what agents check before they update themselves; no secret, no release),
 #     install.sh (Linux and macOS) and install.ps1 with the sums written in,
 #     as a GitHub Release
 #   - build provenance for the binaries (verify: gh attestation verify <file> -R solactivy/vigrix-agent)
@@ -46,6 +48,13 @@ jobs:
           ./dist/vigrix-agent-linux-amd64 version | grep -qx "${{ steps.v.outputs.version }}"
           grep -q "VigrixVersion = '${{ steps.v.outputs.version }}'" dist/install.ps1
           ! grep -q '@SHA256_' dist/install.sh
+          # No release binary may trust a key besides the release key (CI's tests build with one).
+          ! go version -m dist/vigrix-agent-linux-amd64 | grep -q 'extraKey'
+
+      - name: Sign the release (installed agents update only to a release signed by this key)
+        env:
+          AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
+        run: go run ./cmd/sign-release -version ${{ steps.v.outputs.version }} -dist dist
 
       - name: Provenance for the binaries
         uses: actions/attest-build-provenance@v3
@@ -61,7 +70,8 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/vigrix-agent-linux-amd64 dist/vigrix-agent-linux-arm64 \
             dist/vigrix-agent-windows-amd64.exe dist/vigrix-agent-windows-arm64.exe \
-            dist/vigrix-agent-darwin-amd64 dist/vigrix-agent-darwin-arm64 dist/SHA256SUMS dist/install.sh dist/install.ps1 \
+            dist/vigrix-agent-darwin-amd64 dist/vigrix-agent-darwin-arm64 dist/SHA256SUMS dist/release-manifest.txt dist/release-manifest.txt.sig \
+            dist/install.sh dist/install.ps1 \
             --title "Vigrix agent ${{ steps.v.outputs.version }}" \
             --notes "Install: copy the command from Vigrix (Agents → Add a device). install.sh and install.ps1 must be served by the web app at /agent/ — see README."
 

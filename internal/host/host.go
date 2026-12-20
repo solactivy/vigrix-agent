@@ -38,6 +38,17 @@ type Host interface {
 	// Run a command and return its standard output. A non-zero exit is an
 	// error that still carries the output (some tools exit 1 to say "found").
 	Run(ctx context.Context, name string, args ...string) ([]byte, error)
+	// Statfs: size and free space of the file system holding path (statfs(2)).
+	// ErrNoTool where the OS has none (Windows: the checks ask PowerShell).
+	Statfs(path string) (Space, error)
+}
+
+// Space of one file system, in bytes and inodes. Avail is what programs that
+// aren't root may still use (df's "Avail"); Free includes root's reserve.
+// Files is 0 where the file system has no fixed inode count (btrfs, APFS).
+type Space struct {
+	Total, Free, Avail uint64
+	Files, FilesFree   uint64
 }
 
 // Real is this machine. Root "" is the machine itself; "/host" reads a host
@@ -59,6 +70,8 @@ func (h Real) ReadFile(p string) ([]byte, error)       { return os.ReadFile(h.pa
 func (h Real) ReadDir(p string) ([]fs.DirEntry, error) { return os.ReadDir(h.path(p)) }
 func (h Real) Readlink(p string) (string, error)       { return os.Readlink(h.path(p)) }
 func (h Real) Stat(p string) (fs.FileInfo, error)      { return os.Stat(h.path(p)) }
+
+func (h Real) Statfs(p string) (Space, error) { return statfs(h.path(p)) }
 
 func (h Real) ReadFrom(p string, off int64, max int) ([]byte, error) {
 	f, err := os.Open(h.path(p))

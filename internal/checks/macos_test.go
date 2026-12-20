@@ -257,7 +257,7 @@ func TestMacRunAll(t *testing.T) {
 			t.Errorf("%s: a catalogue check carries its own title", r.ID)
 		}
 	}
-	if strings.Join(ids, ",") != "fw,edr,upd,os,ssh,ports,admins,disk,sip,gatekeeper,screenshare" {
+	if strings.Join(ids, ",") != "fw,edr,upd,os,ssh,ports,admins,disk,diskspace,sip,gatekeeper,screenshare" {
 		t.Errorf("checks: %v", ids)
 	}
 }

@@ -7,6 +7,9 @@
 //     4624 (Remote Desktop)
 //   - on a Mac: sshd (Remote Login) and screensharingd (Screen Sharing) in
 //     the unified log
+//   - what the antivirus found: Microsoft Defender's Operational log
+//     (1116–1119) on Windows, ClamAV's logs on Linux (clamav.go). Not on a
+//     Mac: XProtect keeps its findings where only Full Disk Access reaches
 //   - who joined or left the admin groups (sudo, wheel, admin, user id 0;
 //     Windows: Administrators; macOS: admin), by comparing with the last look
 //
@@ -39,6 +42,16 @@ type State struct {
 	File *FilePos `json:"file,omitempty"`
 	// WinRecord: the newest Security log record already read.
 	WinRecord int64 `json:"winRecord,omitempty"`
+	// Defender: the newest record of Microsoft Defender's Operational log
+	// already read; DefenderLearned once it was read at all (it may be 0: an
+	// empty log).
+	Defender        int64 `json:"defender,omitempty"`
+	DefenderLearned bool  `json:"defenderLearned,omitempty"`
+	// Clam: ClamAV's log files, followed; ClamJournal / ClamSince: its
+	// journald entries, as Journal / Since for sshd.
+	Clam        map[string]*FilePos `json:"clam,omitempty"`
+	ClamJournal string              `json:"clamJournal,omitempty"`
+	ClamSince   int64               `json:"clamSince,omitempty"`
 	// Admins: "group\tuser" as last seen, sorted. Nil until learned.
 	Admins []string `json:"admins,omitempty"`
 	// AdminsLearned: Admins holds a real reading (it may be empty).
@@ -75,6 +88,7 @@ func Collect(ctx context.Context, e Env, st *State) []protocol.Event {
 		admins, adminsErr = macAdmins(ctx, e.Host)
 	default:
 		out = append(out, linuxLogins(ctx, e, st)...)
+		out = append(out, clamav(ctx, e, st)...)
 		admins, adminsErr = linuxAdmins(e.Host)
 	}
 	if adminsErr != nil {

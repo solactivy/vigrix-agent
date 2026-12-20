@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ func TestWindowsScriptParses(t *testing.T) {
 		t.Skip("no PowerShell here: set VIGRIX_PWSH to parse the Windows script")
 	}
 	file := filepath.Join(t.TempDir(), "events.ps1")
-	if err := os.WriteFile(file, []byte(host.Framed(WindowsScript(1))), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(host.Framed(WindowsScript(1, 1))), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	parse := `$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('` + file + `', [ref]$null, [ref]$e); if ($e) { $e | ForEach-Object { $_.ToString() }; exit 1 }`
@@ -66,4 +67,54 @@ func TestWindowsScriptRuns(t *testing.T) {
 	for _, x := range ev {
 		t.Logf("  %+v", x)
 	}
+}
+
+// TestDefenderEICAR: on CI's Windows runner (VIGRIX_CI_EICAR=1), Defender
+// scans the EICAR test file — the industry's harmless "virus" — and the
+// agent's next look reports the detection. Skipped where Defender can't scan.
+func TestDefenderEICAR(t *testing.T) {
+	if runtime.GOOS != "windows" || os.Getenv("VIGRIX_CI_EICAR") != "1" {
+		t.Skip("writes the EICAR test file and asks Defender to scan it: CI's Windows runner only (VIGRIX_CI_EICAR=1)")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	h := host.Real{Timeout: 90 * time.Second}
+	st := &State{}
+	e := Env{Host: h, Family: "windows", Now: time.Now()}
+	if _, _, err := windows(ctx, e, st); err != nil {
+		t.Fatalf("first look: %v", err)
+	}
+	if !st.DefenderLearned {
+		t.Skip("no Defender Operational log here")
+	}
+	dir := t.TempDir()
+	// In two halves, so that this source file is not itself a detection.
+	eicar := `X5O!P%@AP[4\PZX54(P^)7CC)7}$` + `EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*`
+	if err := os.WriteFile(filepath.Join(dir, "eicar.com"), []byte(eicar), 0o600); err != nil {
+		t.Skipf("Defender took the file away as it was written (real-time protection): %v", err)
+	}
+	scan := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+		"Start-MpScan -ScanType CustomScan -ScanPath '"+dir+"'")
+	if out, err := scan.CombinedOutput(); err != nil {
+		t.Skipf("Defender could not scan here: %v %s", err, out)
+	}
+	var got []string
+	for i := 0; i < 12; i++ {
+		ev, _, err := windows(ctx, Env{Host: h, Family: "windows", Now: time.Now()}, st)
+		if err != nil {
+			t.Fatalf("look: %v", err)
+		}
+		for _, x := range ev {
+			t.Logf("  %+v", x)
+			if x.Type == "malware" && strings.Contains(strings.ToUpper(x.Threat), "EICAR") {
+				got = append(got, x.Action)
+			}
+		}
+		if len(got) > 0 {
+			t.Logf("Defender's EICAR detection reported, action(s) %v", got)
+			return
+		}
+		time.Sleep(5 * time.Second)
+	}
+	t.Fatal("Defender scanned the EICAR file, but the agent reported no detection")
 }

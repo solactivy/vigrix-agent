@@ -17,8 +17,21 @@ go test -tags e2e ./internal/agent/ -run E2E -v   # needs VIGRIX_E2E_SERVER + VI
 
 - **Read-only, always.** No check writes, deletes, installs or refreshes
   anything (apt is `-s`, dnf `-C`). No listening socket, no remote command:
-  the backend may only change `protocol.Config` (intervals). The server URL
-  is fixed at enrollment (`config.CheckServer`: HTTPS only).
+  the backend may only change `protocol.Config` (intervals) and, when the
+  device's automatic updates are on, offer a newer VERSION NUMBER
+  (`HeartbeatResponse.Update`). The server URL is fixed at enrollment
+  (`config.CheckServer`: HTTPS only).
+- **Self-update** (`internal/update`, the one thing the agent writes outside
+  its own state): only from this repo's GitHub release, only a manifest
+  signed by a key in `update/keys.go` (Ed25519; secret `AGENT_SIGNING_KEY`,
+  `cmd/sign-release`), only a NEWER version, binary checked against the
+  signed SHA-256. Never trust a URL, hash or command from the backend. Exit
+  75 = updated (`agent.ErrUpdated`): launchd/systemd restart it; on Windows
+  `os.Exit` inside the service so its recovery restarts it. Linux stages in
+  `/var/lib/vigrix/update`; the unit's `ExecStartPre=-+… apply-update` has the
+  installed binary check it again and install it (`VIGRIX_SELF_UPDATE=1` in
+  the unit says the hook is there). `update.extraKey` is for CI's systemd
+  test only; release.yml refuses binaries built with it.
 - **All access through `internal/host`** — files and commands. `host.Real`
   looks commands up in system dirs only (`run_unix.go` / `run_windows.go`),
   fixed env, timeout, output capped. Tests use `host.Fake` (fixtures; command
@@ -50,7 +63,9 @@ go test -tags e2e ./internal/agent/ -run E2E -v   # needs VIGRIX_E2E_SERVER + VI
   guess. Details are plain sentences a non-expert understands, ≤ 500 chars.
 - **Events** (`internal/events`, every `eventsEverySeconds`): sshd sign-ins
   (journald cursor, else the auth log by offset), the Windows Security log by
-  record id (ONE PowerShell run per look, which also reads Administrators),
+  record id (ONE PowerShell run per look, which also reads Administrators and
+  Defender's Operational log 1116–1119 → `malware` events), ClamAV's logs and
+  journald (`clamav.go`; not on a Mac: XProtect's findings need Full Disk Access),
   a Mac's unified log (sshd, screensharingd), admin group diffs. Where each source stopped lives in `State.Events`; the
   first look only learns. Unsent events: `State.Pending` (≤ 500, `events.Cap`).
 - **Protocol** (`internal/protocol`) mirrors the backend's `src/types/agent.ts`.

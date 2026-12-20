@@ -4,11 +4,13 @@
 //	vigrix-agent run [--container]
 //	vigrix-agent check [--container]    print what the agent would report, send nothing
 //	vigrix-agent uninstall              tell Vigrix and forget the device's secret
+//	vigrix-agent apply-update           Linux, the systemd unit's ExecStartPre: install a staged, signed update
 //	vigrix-agent version
 //
 // Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Vigrix no longer knows this
 // device (systemd does not restart the agent on 3; as a Windows service it
-// stops with service-specific error 3 and is not restarted either). On a Mac,
+// stops with service-specific error 3 and is not restarted either), 75 a
+// newer version is in place: the service manager starts it. On a Mac,
 // `run` exits 0 instead: launchd can only be told to restart on a non-zero
 // exit, and a removed device must stay stopped.
 package main
@@ -59,6 +61,8 @@ func main() {
 		err = cmdCheck(ctx, os.Args[2:])
 	case "uninstall":
 		err = cmdUninstall(ctx, os.Args[2:])
+	case "apply-update":
+		err = cmdApplyUpdate()
 	case "version", "--version", "-v":
 		fmt.Println(version.Version)
 	case "help", "--help", "-h":
@@ -77,6 +81,9 @@ func main() {
 			os.Exit(0)
 		}
 		os.Exit(exitRemoved)
+	case errors.Is(err, agent.ErrUpdated):
+		slog.Info("exiting to start the new version")
+		os.Exit(exitUpdated)
 	case errors.Is(err, errUsage):
 		os.Exit(exitUsage)
 	default:
@@ -93,6 +100,7 @@ func usage() {
   vigrix-agent enroll --server URL [--kind server|workstation]   token from $VIGRIX_TOKEN or --token
   vigrix-agent run [--container]
   vigrix-agent check [--container]   print what would be reported; sends nothing
+  vigrix-agent apply-update          (Linux, run by systemd) install a staged, signed update
   vigrix-agent uninstall
   vigrix-agent version
 
@@ -209,7 +217,7 @@ func cmdRun(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	a := &agent.Agent{Machine: m, Config: c, ConfigPath: *cfgPath, StatePath: agent.StatePathFor(*cfgPath)}
+	a := &agent.Agent{Machine: m, Config: c, ConfigPath: *cfgPath, StatePath: agent.StatePathFor(*cfgPath), Updater: updater(*container)}
 	return a.Run(ctx)
 }
 

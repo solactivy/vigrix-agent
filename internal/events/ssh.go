@@ -138,7 +138,7 @@ func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 // linuxLogins: journald when there is journalctl, else the auth log file.
 func linuxLogins(ctx context.Context, e Env, st *State) []protocol.Event {
-	lines, err := fromJournal(ctx, e, st)
+	lines, err := fromJournal(ctx, e, []string{"sshd", "sshd-session"}, &st.Journal, &st.Since)
 	if errors.Is(err, host.ErrNoTool) {
 		lines, err = fromFile(e, st)
 	}
@@ -149,28 +149,33 @@ func linuxLogins(ctx context.Context, e Env, st *State) []protocol.Event {
 	return sshEvents(lines)
 }
 
-// The journal's sshd entries after the cursor. The first look starts now.
-func fromJournal(ctx context.Context, e Env, st *State) ([]sshLine, error) {
-	args := []string{"--no-pager", "--quiet", "--output=json", "SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session"}
+// The journal's entries of these programs (SYSLOG_IDENTIFIER) after the
+// cursor. The first look starts now. cursor and since are where this source
+// stopped, in State.
+func fromJournal(ctx context.Context, e Env, idents []string, cursor *string, since *int64) ([]sshLine, error) {
+	args := []string{"--no-pager", "--quiet", "--output=json"}
+	for _, id := range idents {
+		args = append(args, "SYSLOG_IDENTIFIER="+id)
+	}
 	switch {
-	case st.Journal != "":
-		args = append(args, "--after-cursor="+st.Journal)
-	case st.Since != 0:
-		args = append(args, fmt.Sprintf("--since=@%d", st.Since))
+	case *cursor != "":
+		args = append(args, "--after-cursor="+*cursor)
+	case *since != 0:
+		args = append(args, fmt.Sprintf("--since=@%d", *since))
 	default:
 		// Before the first look: only learn where now is. Probe that journalctl exists.
 		if _, err := e.Host.Run(ctx, "journalctl", "--version"); err != nil {
 			return nil, err
 		}
-		st.Since = e.Now.Unix()
+		*since = e.Now.Unix()
 		return nil, nil
 	}
 	out, err := e.Host.Run(ctx, "journalctl", args...)
 	if err != nil {
 		var ee *host.ExitError
-		if errors.As(err, &ee) && st.Journal != "" {
+		if errors.As(err, &ee) && *cursor != "" {
 			// A cursor the journal no longer knows (rotated away, journal reset): start again from now.
-			st.Journal, st.Since = "", e.Now.Unix()
+			*cursor, *since = "", e.Now.Unix()
 			return nil, nil
 		}
 		return nil, err
@@ -187,8 +192,8 @@ func fromJournal(ctx context.Context, e Env, st *State) ([]sshLine, error) {
 		if json.Unmarshal(sc.Bytes(), &j) != nil || j.Cursor == "" {
 			continue // the output was cut short (size cap): the next look goes on from the last whole entry
 		}
-		st.Journal = j.Cursor
-		msg, ok := j.Message.(string) // non-UTF-8 messages come as byte arrays: not sshd's
+		*cursor = j.Cursor
+		msg, ok := j.Message.(string) // non-UTF-8 messages come as byte arrays: not ours
 		if !ok {
 			continue
 		}
@@ -198,8 +203,8 @@ func fromJournal(ctx context.Context, e Env, st *State) ([]sshLine, error) {
 		}
 		lines = append(lines, sshLine{at: at, msg: msg})
 	}
-	if st.Journal == "" {
-		st.Since = e.Now.Unix() - 2 // no sshd entry yet: keep the window short (a little overlap)
+	if *cursor == "" {
+		*since = e.Now.Unix() - 2 // no entry yet: keep the window short (a little overlap)
 	}
 	return lines, nil
 }
@@ -227,28 +232,12 @@ func fromFile(e Env, st *State) ([]sshLine, error) {
 	if path == "" {
 		return nil, nil // no auth log: nothing to follow (e.g. a journal-only system seen from the container)
 	}
-	headB, err := e.Host.ReadFrom(path, 0, headLen)
+	text, err := followFile(e.Host, path, size, &st.File)
 	if err != nil {
 		return nil, err
 	}
-	head := string(headB)
-	pos := st.File
-	if pos == nil || pos.Path != path {
-		st.File = &FilePos{Path: path, Offset: size, Head: head}
-		return nil, nil
-	}
-	if !strings.HasPrefix(head, pos.Head) || size < pos.Offset {
-		pos.Offset = 0 // rotated: a new file under the same name
-	}
-	pos.Head = head
-	data, err := e.Host.ReadFrom(path, pos.Offset, maxChunk)
-	if err != nil {
-		return nil, err
-	}
-	end := bytes.LastIndexByte(data, '\n') + 1 // whole lines only; the rest next time
-	pos.Offset += int64(end)
 	var lines []sshLine
-	for _, l := range strings.Split(string(data[:end]), "\n") {
+	for _, l := range text {
 		m := reSyslog.FindStringSubmatch(l)
 		if m == nil {
 			continue
@@ -256,6 +245,36 @@ func fromFile(e Env, st *State) ([]sshLine, error) {
 		lines = append(lines, sshLine{at: syslogTime(m[1], e.Now), msg: m[2]})
 	}
 	return lines, nil
+}
+
+// followFile: the whole lines written to a log since *pos, which it moves
+// on. The first look (or another file) only learns where the file ends. A
+// file that shrank or begins differently was rotated: read it from the start.
+func followFile(h host.Host, path string, size int64, pp **FilePos) ([]string, error) {
+	headB, err := h.ReadFrom(path, 0, headLen)
+	if err != nil {
+		return nil, err
+	}
+	head := string(headB)
+	pos := *pp
+	if pos == nil || pos.Path != path {
+		*pp = &FilePos{Path: path, Offset: size, Head: head}
+		return nil, nil
+	}
+	if !strings.HasPrefix(head, pos.Head) || size < pos.Offset {
+		pos.Offset = 0 // rotated: a new file under the same name
+	}
+	pos.Head = head
+	data, err := h.ReadFrom(path, pos.Offset, maxChunk)
+	if err != nil {
+		return nil, err
+	}
+	end := bytes.LastIndexByte(data, '\n') + 1 // whole lines only; the rest next time
+	pos.Offset += int64(end)
+	if end == 0 {
+		return nil, nil
+	}
+	return strings.Split(string(data[:end-1]), "\n"), nil
 }
 
 // syslogTime reads both stamps. The old one has no year and no zone: this

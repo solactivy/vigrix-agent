@@ -160,14 +160,14 @@ func TestLinuxAdmins(t *testing.T) {
 func TestWindows(t *testing.T) {
 	ctx := context.Background()
 	adm := `{"source":"Get-LocalGroupMember","members":[{"name":"SRV\\Administrator","sid":"S-1-5-21-1-500","kind":"User"}]}`
-	h := (&host.Fake{}).PS(WindowsScript(0), `{"newest":1200,"more":false,"failed":[],"logins":[],"admins":`+adm+`}`)
+	h := (&host.Fake{}).PS(WindowsScript(0, -1), `{"newest":1200,"more":false,"failed":[],"logins":[],"admins":`+adm+`}`)
 	st := &State{}
 	e := Env{Host: h, Family: "windows", Now: t0}
 	if ev := Collect(ctx, e, st); len(ev) != 0 || st.WinRecord != 1200 || strings.Join(st.Admins, ",") != `Administrators	SRV\Administrator` {
 		t.Fatalf("first look: %+v %+v", ev, st)
 	}
 	adm2 := `{"source":"Get-LocalGroupMember","members":[{"name":"SRV\\Administrator","sid":"S-1-5-21-1-500","kind":"User"},{"name":"SRV\\helpdesk","sid":"S-1-5-21-1-1004","kind":"User"}]}`
-	h.PS(WindowsScript(1200), `{"newest":1350,"more":false,`+
+	h.PS(WindowsScript(1200, -1), `{"newest":1350,"more":false,`+
 		`"failed":{"source":"203.0.113.9","logonType":"3","n":42,"first":"2026-12-19T11:59:00.0000000Z","last":"2026-12-19T12:00:00.0000000Z","users":["administrator","admin"]},`+
 		`"logins":[{"at":"2026-12-19T12:00:30.0000000Z","user":"SRV\\helpdesk","source":"203.0.113.9"}],"admins":`+adm2+`}`)
 	ev := Collect(ctx, e, st)
@@ -184,7 +184,7 @@ func TestWindows(t *testing.T) {
 		t.Errorf("admin: %+v", a)
 	}
 	// The admin part failed: sign-ins still come, the admin baseline stays.
-	h.PS(WindowsScript(1350), `{"newest":1360,"more":false,"failed":null,"logins":null,"admins":{"__error":"Access denied"}}`)
+	h.PS(WindowsScript(1350, -1), `{"newest":1360,"more":false,"failed":null,"logins":null,"admins":{"__error":"Access denied"}}`)
 	if ev := Collect(ctx, e, st); len(ev) != 0 || len(st.Admins) != 2 || st.WinRecord != 1360 {
 		t.Fatalf("admins unreadable: %+v %+v", ev, st)
 	}
@@ -198,7 +198,7 @@ func TestWindowsScriptFunctionNames(t *testing.T) {
 		"do": true, "dynamicparam": true, "else": true, "elseif": true, "end": true, "enum": true, "exit": true, "filter": true, "finally": true,
 		"for": true, "foreach": true, "from": true, "function": true, "hidden": true, "if": true, "in": true, "param": true, "process": true,
 		"return": true, "static": true, "switch": true, "throw": true, "trap": true, "try": true, "until": true, "using": true, "var": true, "while": true}
-	for _, l := range strings.Split(WindowsScript(1), "\n") {
+	for _, l := range strings.Split(WindowsScript(1, 1), "\n") {
 		f := strings.Fields(l)
 		if len(f) > 1 && f[0] == "function" {
 			name := strings.ToLower(strings.SplitN(f[1], "(", 2)[0])
@@ -210,7 +210,7 @@ func TestWindowsScriptFunctionNames(t *testing.T) {
 }
 
 func TestWindowsScriptIsASCII(t *testing.T) {
-	for i, r := range WindowsScript(42) {
+	for i, r := range WindowsScript(42, 7) {
 		if r > 127 {
 			t.Fatalf("non-ASCII %q at %d", r, i)
 		}

@@ -30,6 +30,15 @@ type State struct {
 	Events events.State         `json:"events"`
 	// Pending: events the backend has not accepted yet (it was unreachable).
 	Pending []protocol.Event `json:"pending,omitempty"`
+	// Update: the last self-update tried, until the agent runs that version.
+	Update *UpdateTry `json:"update,omitempty"`
+}
+
+// UpdateTry: a version the agent tried to update to, and why it didn't work (if it didn't).
+type UpdateTry struct {
+	Version string    `json:"version"`
+	At      time.Time `json:"at"`
+	Error   string    `json:"error,omitempty"`
 }
 
 // queue adds a look's events to the undelivered ones, keeping the batch

@@ -38,6 +38,7 @@ func fakeMac() *host.Fake {
 			"dscl . -list /Users UniqueID":                       "anna 501\nroot 0\n",
 			"xprotect version":                                   "Version: 5380 Installed: 2026-12-18 11:35:23 +0000\n",
 		},
+		Disks: map[string]host.Space{"/System/Volumes/Data": {Total: 494 << 30, Free: 300 << 30, Avail: 300 << 30}},
 	}
 }
 
@@ -65,7 +66,7 @@ func TestMacCollect(t *testing.T) {
 			t.Errorf("%s skipped: %s", c.ID, c.Detail)
 		}
 	}
-	if len(rep.Checks) != 11 || status["upd"] != protocol.Warn || status["fw"] != protocol.Pass {
+	if len(rep.Checks) != 12 || status["upd"] != protocol.Warn || status["fw"] != protocol.Pass {
 		t.Errorf("checks: %v", status)
 	}
 	if len(rep.Software) != 1 || rep.Software[0].Name != "Slack" || len(rep.Listening) != 1 || rep.Listening[0].Process != "rapportd" {

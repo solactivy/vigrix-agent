@@ -4,8 +4,8 @@ The Vigrix agent for **Linux, Windows and macOS** servers and workstations: a si
 that runs read-only security checks every 15 minutes and reports them to Vigrix. Failed checks
 become findings there, with fix steps.
 
-- **Outbound HTTPS only**, to the Vigrix address it was installed with. It opens no port and takes
-  no commands.
+- **Outbound HTTPS only**, to the Vigrix address it was installed with (and, for automatic updates
+  when they are on, to this repository's GitHub releases). It opens no port and takes no commands.
 - **Read-only.** On Linux it reads files and runs a few read-only tools (`sshd -T`,
   `nft list ruleset`, `apt-get -s`). On Windows each check is one short PowerShell script made of
   read-only cmdlets and registry reads (`internal/checks/windows*.go`). On macOS it runs macOS's
@@ -14,7 +14,8 @@ become findings there, with fix steps.
   changes the machine.
 - **No file contents leave the device**, only check results, the list of listening ports,
   installed program names and versions, and the events below (who signed in or tried to, from
-  which address; who joined or left an admin group). Never a password, never a log file.
+  which address; who joined or left an admin group; what the antivirus found, with the file's path).
+  Never a password, never a log file.
 - **Dependencies:** the Linux and macOS binaries are Go's standard library only. The Windows binary adds
   `golang.org/x/sys` (from the Go team) to run as a Windows service, to tell whether it runs elevated,
   and to lock its own folder with an ACL.
@@ -33,6 +34,7 @@ become findings there, with fix steps.
 | `ports` Only expected ports | a database, cache, admin or remote-desktop port listens beyond loopback | Other public ports that are new are a warning for 24 h, then they count as expected |
 | `admins` Few administrators | a second account with user id 0 | More than 4 sudo/wheel/admin members is a warning |
 | `disk` Disk encryption | the root file system isn't on dm-crypt (LUKS), on a workstation | Warning on servers |
+| `diskspace` Free disk space | a local file system has under 5 % **and** under 20 GB free, nothing at all, or under 5 % of its inodes | Under 10 % and under 50 GB is a warning. Every disk file system once (ext4, xfs, btrfs, ZFS pools …), from `/proc/1/mountinfo` and `statfs`; not tmpfs, snaps, containers' layers, network shares or the EFI partition. Works in the container too |
 | `boot` Secure Boot | off, on a workstation | Doesn't apply without UEFI |
 
 ### Windows (10, 11, Server 2016 and newer)
@@ -49,6 +51,7 @@ become findings there, with fix steps.
 | `ports` Only expected ports | as on Linux | Windows' own ports (RPC 135, NetBIOS, SMB 445, RDP 3389 → `rdp`) and RPC's dynamic ports are left out |
 | `admins` Few administrators | Everyone, Users, Authenticated Users or Domain Users is in Administrators | More than 4 members is a warning. Skipped on domain controllers |
 | `disk` Disk encryption | the system drive isn't protected by BitLocker, on a workstation | Warning on servers; unencrypted fixed data drives are a warning. Skipped where BitLocker doesn't exist (Home without Device Encryption) |
+| `diskspace` Free disk space | a local fixed drive has under 5 % **and** under 20 GB free | As on Linux; fixed drives only (`Win32_LogicalDisk`, DriveType 3) |
 | `boot` Secure Boot | off, on a workstation | As on Linux |
 | `lock` Screen lock | — | Workstations: a lock policy, or every signed-in user's password-protected screen saver, within 10 minutes. Not found is a **warning**, because Windows may still lock on sleep, which the agent can't see |
 
@@ -64,6 +67,7 @@ become findings there, with fix steps.
 | `ports` Only expected ports | as on Linux | macOS's own listeners (AirPlay, Continuity, Bonjour, launchd's sharing sockets) are not "new"; 5900 → `screenshare` |
 | `admins` Few administrators | another account has user id 0 | Members of `admin` from Directory Services (`dscl`), root not counted. Over 4 is a warning |
 | `disk` Disk encryption | FileVault off, on a workstation | On a server a **warning** (an encrypted Mac waits for a sign-in after a restart) |
+| `diskspace` Free disk space | the startup disk has under 5 % **and** under 20 GB free | The whole APFS container (`statfs` on `/System/Volumes/Data`); external disks are left out. macOS's "purgeable" space isn't counted, so Finder may show a little more |
 | `sip` System Integrity Protection | it is off | `csrutil status`; partly off (custom configuration) is a warning |
 | `gatekeeper` Gatekeeper | it is off | `spctl --status` |
 | `screenshare` Screen Sharing not exposed | Screen Sharing or Remote Management is on, on a server | On a workstation a **warning** |
@@ -91,9 +95,41 @@ unusual (`src/services/agentEvents.ts`).
 | Failed sign-ins, summed per address | sshd in journald (`journalctl`, after its cursor); without journalctl (also in the container) `/var/log/auth.log` or `/var/log/secure`, followed from where it stopped | Security log, event 4625 with a remote address (logon type 3 network / 10 Remote Desktop) | sshd and Screen Sharing (`screensharingd`) in the unified log (`log show --info`, from where it stopped; after a long sleep at most the last day) |
 | Successful remote sign-ins | sshd "Accepted …" | Security log, event 4624, logon type 10 (Remote Desktop) | sshd "Accepted …", Screen Sharing "SUCCEEDED" |
 | Admin group changes | members of `sudo`, `wheel`, `admin`, and accounts with user id 0, compared with the last look | members of Administrators (by SID), compared with the last look | members of `admin` and accounts with user id 0 (`dscl`), compared with the last look |
+| Malware found (`malware`) | ClamAV: `FOUND` lines of clamd and clamonacc, in `/var/log/clamav/` (or `/var/log/clamd.scan`) and journald; a following "moved to" or "Removed." says what happened. Only where ClamAV is installed | Microsoft Defender's Operational log: 1116 found, 1117 acted (quarantined, removed, blocked …), 1118/1119 could not act — one event per detection, read in the same PowerShell run | **Not reported.** XProtect keeps its findings where only Full Disk Access reaches, which the agent never asks for; the `edr` check still shows whether XProtect is current |
 
 The first look only learns where the logs end and who the admins are: no history is sent.
-Unsent events wait in the state file (at most 500) until Vigrix answers.
+Unsent events wait in the state file (at most 500) until Vigrix answers. Other antivirus and EDR
+products (CrowdStrike, SentinelOne …) report to their own consoles; the agent only sees that they run.
+
+## Automatic updates
+
+Off unless someone turns them on for the device in Vigrix (Agents → Updates, per device or for
+all). Then, when Vigrix's current release (`AGENT_LATEST_VERSION`) is newer, the heartbeat answers
+with **only that version number** — and the agent (`internal/update`):
+
+1. downloads `release-manifest.txt` and its `.sig` from **this repository's** GitHub release
+   (`https://github.com/solactivy/vigrix-agent/releases/download/vX.Y.Z/`; redirects only to
+   GitHub's download hosts), and checks the Ed25519 signature against the release key built into
+   the agent (`internal/update/keys.go`). The manifest names the version and every binary's
+   SHA-256: another version, or a version not newer than the running one, is refused
+2. downloads its binary and checks its SHA-256 against the signed manifest
+3. puts it in place and exits with 75, so its service manager starts the new one:
+   - **macOS**: renamed over `/Library/Vigrix/bin/vigrix-agent`; launchd restarts a failed exit
+   - **Windows**: the running `.exe` moves aside (`.old`, removed at the next start), the new one
+     takes its place; the service's recovery (`sc failure`, restart after 60 s) starts it
+   - **Linux**: systemd lets the running agent write only to `/var/lib/vigrix`, so it *stages* the
+     release in `/var/lib/vigrix/update`. Before the next start the unit's
+     `ExecStartPre=-+/usr/local/bin/vigrix-agent apply-update` (outside the sandbox) has the
+     **installed** binary check the staged release again — its own key, its own version — and put
+     it in place. A refused update never keeps the agent from starting
+
+A failed try is reported to Vigrix (shown on the device) and tried again after 6 hours. So neither
+a compromised Vigrix server nor a compromised GitHub account without the signing key can make an
+agent run anything but a genuine, newer release.
+
+Can't update itself, and says so: an agent installed before 0.3.0 (its unit has no
+`apply-update`: run the install command once more), the Docker image (pull the new image and
+recreate the container), or an agent started by hand.
 
 
 ## Install
@@ -166,7 +202,8 @@ sudo sh -s -- --uninstall`.
 
 **Docker hosts:** see the comment at the top of the `Dockerfile`. The container reads the host at
 `/host` (read-only) and keeps its secret in a volume. Inside the container, the firewall and update
-checks are skipped for now.
+checks are skipped for now. It doesn't update itself: pull the new image and recreate the container
+(the volume keeps the device's key).
 
 Exit code 3 means Vigrix no longer knows this device (removed there). systemd then stops
 restarting it; the Windows service stops with service-specific error 3 and isn't restarted
@@ -209,6 +246,10 @@ together, and only in ways an older agent still understands.
 1. Push a tag `vX.Y.Z`. The *Release* workflow:
    - tests and builds (Linux, Windows and macOS, amd64 and arm64)
    - writes the sums into `install.sh` (Linux and macOS) and `install.ps1`
+   - signs `release-manifest.txt` (version + SHA256SUMS) with the repository secret
+     `AGENT_SIGNING_KEY` (`cmd/sign-release`; no secret, no release). The key's offline backup
+     stays with the maintainers; a new key goes into `internal/update/keys.go` one release
+     *before* it signs anything
    - publishes the GitHub Release with build provenance (`gh attestation verify <file> -R solactivy/vigrix-agent`)
    - pushes `ghcr.io/solactivy/vigrix-agent:X.Y.Z`
 2. **Serve that release's `install.sh` and `install.ps1`** from the web app as

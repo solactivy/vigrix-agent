@@ -43,7 +43,7 @@ func TestEnrollWindows(t *testing.T) {
 
 func TestCollectWindows(t *testing.T) {
 	rep := Collect(context.Background(), windowsMachine(), "workstation", nil, time.Now())
-	if len(rep.Checks) != 12 || len(rep.Software) != 2 || len(rep.Listening) != 1 || !rep.Listening[0].Public {
+	if len(rep.Checks) != 13 || len(rep.Software) != 2 || len(rep.Listening) != 1 || !rep.Listening[0].Public {
 		t.Fatalf("report %+v", rep)
 	}
 	for _, c := range rep.Checks {
@@ -56,7 +56,7 @@ func TestCollectWindows(t *testing.T) {
 	}
 	// No Windows inventory at all: still a report, never a null port list.
 	rep = Collect(context.Background(), Machine{Host: &host.Fake{}, OS: "windows"}, "server", nil, time.Now())
-	if rep.Listening == nil || len(rep.Checks) != 12 {
+	if rep.Listening == nil || len(rep.Checks) != 13 {
 		t.Fatalf("empty machine: %+v", rep)
 	}
 	if b, _ := json.Marshal(rep); !strings.Contains(string(b), `"listening":[]`) {

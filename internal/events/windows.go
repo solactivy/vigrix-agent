@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/solactivy/vigrix-agent/internal/checks"
 	"github.com/solactivy/vigrix-agent/internal/host"
@@ -20,12 +21,16 @@ const maxWinEvents = 5000
 //     summed per address and logon type, and Remote Desktop sign-ins (4624,
 //     logon type 10)
 //   - the local Administrators group (checks.WinAdminsScript)
+//   - Microsoft Defender's detections after record `defender` of its
+//     Operational log: 1116 found, 1117 acted, 1118 / 1119 could not act
 //
-// last = 0 only asks where the log ends. The agent runs as SYSTEM, which may
-// read the Security log.
-func WindowsScript(last int64) string {
+// last = 0 and defender = -1 only ask where the logs end (Defender's log may
+// be empty: 0 then reads from its first record). The agent runs as SYSTEM,
+// which may read both logs.
+func WindowsScript(last, defender int64) string {
 	return fmt.Sprintf(`
 $last = [long]%d
+$dlast = [long]%d
 $adm = try { & {
 %s
 } } catch { [ordered]@{ __error = [string]$_.Exception.Message } }
@@ -63,9 +68,29 @@ if ($last -gt 0 -and $newest -gt $last) {
     $logins += [ordered]@{ at = (iso $e.TimeCreated); user = ($d['TargetDomainName'] + '\' + $d['TargetUserName']); source = $d['IpAddress'] }
   }
 }
-[ordered]@{ newest = $newest; more = $more; failed = @($failed.Values); logins = $logins; admins = $adm }
-`, last, checks.WinAdminsScript, maxWinEvents, maxWinEvents)
+$dlog = 'Microsoft-Windows-Windows Defender/Operational'
+$dok = $false
+$dnewest = [long]0
+$dets = @()
+try { $n = @(Get-WinEvent -LogName $dlog -MaxEvents 1 -ErrorAction Stop); $dok = $true; if ($n.Count -gt 0) { $dnewest = [long]$n[0].RecordId } }
+catch { if ([string]$_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $dok = $true } }
+if ($dok -and $dlast -ge 0 -and $dnewest -gt $dlast) {
+  $dev = @()
+  try { $dev = @(Get-WinEvent -LogName $dlog -FilterXPath "*[System[(EventID=1116 or EventID=1117 or EventID=1118 or EventID=1119) and EventRecordID > $dlast and EventRecordID <= $dnewest]]" -MaxEvents %d -Oldest -ErrorAction Stop) }
+  catch { if (-not ([string]$_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*')) { throw } }
+  if ($dev.Count -ge %d) { $dnewest = [long]$dev[-1].RecordId }
+  foreach ($e in $dev) {
+    $d = eventData $e
+    $dets += [ordered]@{ id = [int]$e.Id; at = (iso $e.TimeCreated); detection = $d['Detection ID']; threat = $d['Threat Name']; severity = $d['Severity Name']
+      path = $d['Path']; action = $d['Action Name']; user = $d['Detection User']; product = $d['Product Name'] }
+  }
 }
+[ordered]@{ newest = $newest; more = $more; failed = @($failed.Values); logins = $logins; admins = $adm; dok = $dok; dnewest = $dnewest; detections = $dets }
+`, last, defender, checks.WinAdminsScript, maxWinEvents, maxWinEvents, maxDefenderEvents, maxDefenderEvents)
+}
+
+// maxDefenderEvents: the most Defender records read in one look; the rest wait for the next.
+const maxDefenderEvents = 500
 
 type winResult struct {
 	Newest int64 `json:"newest"`
@@ -83,7 +108,10 @@ type winResult struct {
 		User   string `json:"user"`
 		Source string `json:"source"`
 	}] `json:"logins"`
-	Admins struct {
+	DOK        bool                      `json:"dok"`
+	DNewest    int64                     `json:"dnewest"`
+	Detections host.List[defenderRecord] `json:"detections"`
+	Admins     struct {
 		Error   *string `json:"__error"`
 		Members host.List[struct {
 			Name string `json:"name"`
@@ -95,7 +123,11 @@ type winResult struct {
 // windows: the sign-ins since the last record read, and the Administrators group.
 func windows(ctx context.Context, e Env, st *State) ([]protocol.Event, []string, error) {
 	var r winResult
-	if err := host.PowerShell(ctx, e.Host, WindowsScript(st.WinRecord), &r); err != nil {
+	defender := st.Defender
+	if !st.DefenderLearned {
+		defender = -1
+	}
+	if err := host.PowerShell(ctx, e.Host, WindowsScript(st.WinRecord, defender), &r); err != nil {
 		return nil, nil, err
 	}
 	var out []protocol.Event
@@ -136,6 +168,17 @@ func windows(ctx context.Context, e Env, st *State) ([]protocol.Event, []string,
 	if r.More {
 		slog.Info("many failed sign-ins: the rest are read on the next look")
 	}
+	switch {
+	case !r.DOK:
+		// No Defender log (another antivirus, Server Core without Defender): nothing to follow.
+	case st.DefenderLearned && r.DNewest < st.Defender:
+		st.Defender = r.DNewest // the log was cleared: go on from its new end
+	default:
+		if st.DefenderLearned {
+			out = append(out, defenderEvents(r.Detections, e.Now)...)
+		}
+		st.Defender, st.DefenderLearned = r.DNewest, true
+	}
 	if r.Admins.Error != nil {
 		return out, nil, fmt.Errorf("Administrators: %s", *r.Admins.Error)
 	}
@@ -146,4 +189,105 @@ func windows(ctx context.Context, e Env, st *State) ([]protocol.Event, []string,
 		}
 	}
 	return out, sorted(set), nil
+}
+
+// defenderRecord: one record of Defender's Operational log, as the script reads it.
+type defenderRecord struct {
+	ID        int    `json:"id"` // 1116 found, 1117 acted, 1118 / 1119 could not act
+	At        string `json:"at"`
+	Detection string `json:"detection"`
+	Threat    string `json:"threat"`
+	Severity  string `json:"severity"`
+	Path      string `json:"path"`
+	Action    string `json:"action"`
+	User      string `json:"user"`
+	Product   string `json:"product"`
+}
+
+// defenderEvents: one event per detection (Defender's Detection ID), with the
+// last word on it in this look: could not act > acted > only found.
+func defenderEvents(recs []defenderRecord, now time.Time) []protocol.Event {
+	var out []protocol.Event
+	idx := map[string]int{}
+	rank := map[string]int{}
+	for _, r := range recs {
+		key := r.Detection
+		if key == "" {
+			key = r.Threat + "|" + r.Path
+		}
+		path, files := defenderPath(r.Path)
+		ev := protocol.Event{
+			Type: protocol.Malware, At: r.At, Product: "Microsoft Defender", Threat: clip(r.Threat, 200), Path: clip(path, 400),
+			Detection: clip(r.Detection, 64), Severity: clip(r.Severity, 40), User: clip(strings.TrimPrefix(r.User, `\`), 100), Count: files,
+		}
+		if strings.TrimSpace(r.Product) != "" {
+			ev.Product = clip(strings.TrimSpace(r.Product), 60)
+		}
+		if ev.At == "" {
+			ev.At = stamp(now)
+		}
+		var rk int
+		switch r.ID {
+		case 1118, 1119:
+			ev.Action, rk = protocol.ActionFailed, 3
+		case 1117:
+			ev.Action, rk = defenderAction(r.Action), 2
+		default:
+			ev.Action, rk = protocol.ActionDetected, 1
+		}
+		i, seen := idx[key]
+		if !seen {
+			idx[key], rank[key] = len(out), rk
+			out = append(out, ev)
+			continue
+		}
+		if rk >= rank[key] {
+			ev.At = out[i].At // when it was found
+			out[i], rank[key] = ev, rk
+		}
+	}
+	return out
+}
+
+// defenderAction: Defender's "Action Name" in our words.
+func defenderAction(a string) string {
+	switch strings.ToLower(strings.TrimSpace(a)) {
+	case "quarantine":
+		return protocol.ActionQuarantined
+	case "remove":
+		return protocol.ActionRemoved
+	case "clean":
+		return protocol.ActionCleaned
+	case "block":
+		return protocol.ActionBlocked
+	case "allow":
+		return protocol.ActionAllowed
+	}
+	return protocol.ActionDetected
+}
+
+// defenderPath: "file:_C:\x\a.exe; containerfile:_C:\x\b.zip; process:_pid:4012,ProcessStart:…"
+// → the first file, and how many resources were named.
+func defenderPath(p string) (string, int) {
+	var first string
+	n := 0
+	for _, part := range strings.Split(p, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		n++
+		if first != "" {
+			continue
+		}
+		if kind, rest, ok := strings.Cut(part, ":_"); ok && (kind == "file" || kind == "containerfile") {
+			first = rest
+		} else if !strings.HasPrefix(part, "process:") && !strings.HasPrefix(part, "behavior:") {
+			first = part
+		}
+	}
+	if n == 0 {
+		n = 1
+	}
+	return first, n
 }

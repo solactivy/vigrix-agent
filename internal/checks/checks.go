@@ -72,6 +72,7 @@ func Linux() []Check {
 		{"ports", Ports},
 		{"admins", Admins},
 		{"disk", DiskEncryption},
+		{"diskspace", DiskSpace},
 		{"boot", SecureBoot},
 	}
 }

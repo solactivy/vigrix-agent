@@ -19,6 +19,8 @@ type Fake struct {
 	Commands map[string]string
 	Fail     map[string]int
 	ModTimes map[string]time.Time
+	// Disks: statfs answers by path (exactly); any other path has none.
+	Disks map[string]Space
 }
 
 func (f *Fake) fs() fstest.MapFS {
@@ -88,4 +90,11 @@ func (f *Fake) Run(_ context.Context, name string, args ...string) ([]byte, erro
 		return []byte(out), &ExitError{Code: code}
 	}
 	return []byte(out), nil
+}
+
+func (f *Fake) Statfs(p string) (Space, error) {
+	if d, ok := f.Disks[p]; ok {
+		return d, nil
+	}
+	return Space{}, &fs.PathError{Op: "statfs", Path: p, Err: fs.ErrNotExist}
 }

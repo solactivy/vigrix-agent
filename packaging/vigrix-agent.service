@@ -6,7 +6,14 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# Automatic updates (when turned on for this device in Vigrix): the sandboxed
+# agent can only stage a release in /var/lib/vigrix/update and exit (75). Before
+# the next start, the INSTALLED binary checks it again (signed by the release
+# key, newer than itself) and puts it in place. "+": outside the sandbox below,
+# "-": a refused update never keeps the agent from starting.
+ExecStartPre=-+/usr/local/bin/vigrix-agent apply-update
 ExecStart=/usr/local/bin/vigrix-agent run
+Environment=VIGRIX_SELF_UPDATE=1
 Restart=on-failure
 RestartSec=30
 # 3 = Vigrix no longer knows this device (removed there): don't keep knocking.

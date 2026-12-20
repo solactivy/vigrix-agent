@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 
+	"github.com/solactivy/vigrix-agent/internal/agent"
 	"github.com/solactivy/vigrix-agent/internal/client"
 	"github.com/solactivy/vigrix-agent/internal/config"
 )
@@ -60,6 +62,11 @@ func (s *service) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<
 			// service manager as a service-specific error.
 			s.err = err
 			switch {
+			case errors.Is(err, agent.ErrUpdated):
+				// Ending without telling the service manager "stopped" counts as a
+				// failure: its recovery (install.ps1: restart after 60 s) starts the new version.
+				slog.Info("exiting to start the new version")
+				os.Exit(exitUpdated)
 			case errors.Is(err, client.ErrUnknownDevice):
 				slog.Error(err.Error())
 				return true, exitRemoved

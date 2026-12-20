@@ -24,6 +24,7 @@ func Windows() []Check {
 		{"ports", Ports},
 		{"admins", WinAdmins},
 		{"disk", WinDiskEncryption},
+		{"diskspace", WinDiskSpace},
 		{"boot", WinSecureBoot},
 		{"lock", WinScreenLock},
 	}
@@ -34,7 +35,7 @@ func Windows() []Check {
 func WindowsScripts() map[string]string {
 	return map[string]string{
 		"fw": winFirewallScript, "edr": winDefenderScript, "upd": winUpdateScript, "os-esu": winESUScript,
-		"rdp": winRDPScript, "smb1": winSMB1Script, "admins": WinAdminsScript, "disk": winDiskScript,
+		"rdp": winRDPScript, "smb1": winSMB1Script, "admins": WinAdminsScript, "disk": winDiskScript, "diskspace": winSpaceScript,
 		"boot": winBootScript, "lock": winLockScript,
 	}
 }

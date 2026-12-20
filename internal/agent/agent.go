@@ -19,6 +19,7 @@ import (
 	"github.com/solactivy/vigrix-agent/internal/host"
 	"github.com/solactivy/vigrix-agent/internal/inventory"
 	"github.com/solactivy/vigrix-agent/internal/protocol"
+	"github.com/solactivy/vigrix-agent/internal/update"
 	"github.com/solactivy/vigrix-agent/internal/version"
 )
 
@@ -166,6 +167,107 @@ type Agent struct {
 	Config     *config.Config
 	ConfigPath string
 	StatePath  string
+	// Updater: how this installation updates itself (nil: it doesn't say).
+	Updater *Updater
+}
+
+// ErrUpdated: a newer version is in place (or staged for the next start): the
+// agent exits so that its service manager starts the new one.
+var ErrUpdated = errors.New("updated: restarting into the new version")
+
+// retryUpdateAfter: a version that failed to install is tried again after this.
+const retryUpdateAfter = 6 * time.Hour
+
+// Updater is how this installation updates itself (cmd/vigrix-agent sets it
+// per OS and installation).
+type Updater struct {
+	Supported bool
+	// Reason: why it can't, in words for the device's page in Vigrix.
+	Reason string
+	// Install puts a checked release in place (macOS, Windows) or stages it
+	// for the next start (Linux, update.Stage).
+	Install func(r *update.Release) error
+	// ResultPath: where Linux's apply-update leaves its result ("" elsewhere).
+	ResultPath string
+	// Fetch: update.Fetch (tests swap it).
+	Fetch func(ctx context.Context, version, current string) (*update.Release, error)
+}
+
+// updateStatus: what the heartbeat tells Vigrix about updating.
+func (a *Agent) updateStatus(st *State) *protocol.UpdateStatus {
+	if a.Updater == nil {
+		return nil
+	}
+	s := &protocol.UpdateStatus{Supported: a.Updater.Supported, Reason: a.Updater.Reason}
+	if t := st.Update; t != nil && t.Error != "" {
+		s.FailedVersion, s.Error = t.Version, clipText(t.Error, 300)
+	}
+	return s
+}
+
+// afterUpdate, at start: did the last update take? A Linux update was applied
+// by apply-update before this start, which left its result.
+func (a *Agent) afterUpdate(st *State) {
+	if a.Updater != nil && a.Updater.ResultPath != "" {
+		if r := update.TakeResult(a.Updater.ResultPath); r != nil && r.Error != "" && st.Update != nil && st.Update.Version == r.Version {
+			st.Update.Error = "the new version could not be installed: " + r.Error
+		}
+	}
+	t := st.Update
+	if t == nil {
+		return
+	}
+	switch {
+	case !update.Newer(t.Version, version.Version):
+		slog.Info("updated", "version", version.Version)
+		st.Update = nil
+	case t.Error == "":
+		t.Error = fmt.Sprintf("after the restart the agent still runs %s", version.Version)
+	}
+	if err := st.save(a.StatePath); err != nil {
+		slog.Warn("could not store the update's outcome", "err", err)
+	}
+}
+
+// maybeUpdate: Vigrix offers a newer version. Install it if this installation
+// can and it hasn't just failed; ErrUpdated means: exit, the new one starts.
+func (a *Agent) maybeUpdate(ctx context.Context, st *State, offer *protocol.UpdateOffer, now time.Time) error {
+	u := a.Updater
+	if offer == nil || u == nil || !u.Supported || !update.Newer(offer.Version, version.Version) {
+		return nil
+	}
+	if t := st.Update; t != nil && t.Version == offer.Version && now.Sub(t.At) < retryUpdateAfter {
+		return nil
+	}
+	st.Update = &UpdateTry{Version: offer.Version, At: now}
+	slog.Info("updating", "from", version.Version, "to", offer.Version)
+	fetch := u.Fetch
+	if fetch == nil {
+		fetch = update.Fetch
+	}
+	r, err := fetch(ctx, offer.Version, version.Version)
+	if err == nil {
+		err = u.Install(r)
+	}
+	if err != nil {
+		st.Update.Error = err.Error()
+		slog.Warn("update failed, trying again in 6 hours", "version", offer.Version, "err", err)
+	}
+	if serr := st.save(a.StatePath); serr != nil {
+		slog.Warn("could not store the update", "err", serr)
+	}
+	if err != nil {
+		return nil
+	}
+	slog.Info("update in place, restarting", "version", offer.Version)
+	return ErrUpdated
+}
+
+func clipText(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n-1]) + "…"
+	}
+	return s
 }
 
 // StatePathFor: the state file. A config in /etc/vigrix keeps its state in
@@ -193,6 +295,7 @@ func clamp(v, lo, hi, def int) time.Duration {
 func (a *Agent) Run(ctx context.Context) error {
 	cl := client.New(a.Config.Server, a.Config.Secret)
 	st := loadState(a.StatePath)
+	a.afterUpdate(st)
 	osName := inventory.ReadOSRelease(a.Machine.Host).PrettyName
 	if a.Machine.windows() || a.Machine.mac() {
 		if me, err := identify(ctx, a.Machine); err == nil {
@@ -212,16 +315,21 @@ func (a *Agent) Run(ctx context.Context) error {
 	for {
 		now := time.Now()
 		if !now.Before(nextHeartbeat) {
-			res, err := cl.Heartbeat(ctx, protocol.HeartbeatRequest{Version: version.Version, OSName: osName})
+			res, err := cl.Heartbeat(ctx, protocol.HeartbeatRequest{Version: version.Version, OSName: osName, Update: a.updateStatus(st)})
 			if errors.Is(err, client.ErrUnknownDevice) {
 				return err
 			}
 			if err != nil {
 				slog.Warn("heartbeat failed, retrying", "err", err)
-			} else if res.Config != a.Config.Remote {
-				a.Config.Remote = res.Config
-				if err := config.Save(a.ConfigPath, a.Config); err != nil {
-					slog.Warn("could not store the new settings", "err", err)
+			} else {
+				if res.Config != a.Config.Remote {
+					a.Config.Remote = res.Config
+					if err := config.Save(a.ConfigPath, a.Config); err != nil {
+						slog.Warn("could not store the new settings", "err", err)
+					}
+				}
+				if err := a.maybeUpdate(ctx, st, res.Update, now); err != nil {
+					return err
 				}
 			}
 			nextHeartbeat = now.Add(clamp(a.Config.Remote.HeartbeatSeconds, 30, 600, 60) * time.Second)

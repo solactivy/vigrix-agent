@@ -30,6 +30,7 @@ func MacOS() []Check {
 		{"ports", Ports},
 		{"admins", MacAdmins},
 		{"disk", MacFileVault},
+		{"diskspace", MacDiskSpace},
 		{"sip", MacSIP},
 		{"gatekeeper", MacGatekeeper},
 		{"screenshare", MacScreenSharing},
@@ -39,6 +40,8 @@ func MacOS() []Check {
 // ownChecks: checks that are not (yet) in the backend's catalogue carry their
 // own group and title; the backend shows them but opens no finding.
 var ownChecks = map[string][2]string{
+	// In the catalogue too; its own title keeps a backend from before it from refusing the report.
+	"diskspace":   {"Data", "Enough free disk space"},
 	"sip":         {"Hardening", "System Integrity Protection on"},
 	"gatekeeper":  {"Hardening", "Gatekeeper on"},
 	"screenshare": {"Network", "Screen Sharing not exposed"},

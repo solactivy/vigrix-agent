@@ -27,6 +27,49 @@ jobs:
         run: |
           ./dist/vigrix-agent-linux-amd64 check | tee /tmp/check.json
           grep -q '"id": "fw"' /tmp/check.json
+          grep -A3 '"id": "diskspace"' /tmp/check.json | grep -q '"status": "pass"\|"status": "warn"\|"status": "fail"'
+      - name: Self-update through systemd — staged, checked again by the installed binary, in place before the start
+        # A throwaway key only this test build trusts (-X …update.extraKey); the
+        # agent's server is unreachable, so it just runs and retries.
+        run: |
+          set -eu
+          go run ./cmd/sign-release -genkey /tmp/ci.key > /tmp/ci.pub
+          M=github.com/solactivy/vigrix-agent/internal
+          CGO_ENABLED=0 go build -trimpath -ldflags "-X $M/version.Version=0.0.1 -X $M/update.extraKey=$(cat /tmp/ci.pub)" -o /tmp/agent-old ./cmd/vigrix-agent
+          CGO_ENABLED=0 go build -trimpath -ldflags "-X $M/version.Version=0.0.2" -o /tmp/agent-new ./cmd/vigrix-agent
+          sudo install -m 0755 /tmp/agent-old /usr/local/bin/vigrix-agent
+          sudo install -d -m 0700 /etc/vigrix /var/lib/vigrix
+          echo '{"server":"https://127.0.0.1:9","deviceId":"dev-ci","secret":"vgds_ci","kind":"server","remote":{}}' | sudo tee /etc/vigrix/agent.json >/dev/null
+          sudo chmod 0600 /etc/vigrix/agent.json
+          sudo install -m 0644 packaging/vigrix-agent.service /etc/systemd/system/vigrix-agent.service
+          sudo systemd-analyze verify /etc/systemd/system/vigrix-agent.service
+
+          # 1. A swapped binary (not what was signed) is refused: the old one starts.
+          AGENT_SIGNING_KEY="$(cat /tmp/ci.key)" go run ./cmd/sign-release -version 0.0.2 -stage /tmp/stage -binary /tmp/agent-new -name vigrix-agent-linux-amd64
+          cp /tmp/agent-old /tmp/stage/vigrix-agent
+          sudo cp -r /tmp/stage /var/lib/vigrix/update
+          sudo systemctl daemon-reload
+          sudo systemctl start vigrix-agent
+          sleep 3
+          test "$(/usr/local/bin/vigrix-agent version)" = 0.0.1
+          systemctl is-active vigrix-agent
+          sudo journalctl -u vigrix-agent --no-pager | grep 'staged update was refused' | grep -q 'SHA-256'
+          test ! -e /var/lib/vigrix/update
+          sudo systemctl stop vigrix-agent
+
+          # 2. The real thing: put in place before the start, and running.
+          rm -rf /tmp/stage
+          AGENT_SIGNING_KEY="$(cat /tmp/ci.key)" go run ./cmd/sign-release -version 0.0.2 -stage /tmp/stage -binary /tmp/agent-new -name vigrix-agent-linux-amd64
+          sudo cp -r /tmp/stage /var/lib/vigrix/update
+          sudo systemctl start vigrix-agent
+          sleep 3
+          sudo journalctl -u vigrix-agent --no-pager | tail -20
+          test "$(/usr/local/bin/vigrix-agent version)" = 0.0.2
+          systemctl is-active vigrix-agent
+          sudo journalctl -u vigrix-agent --no-pager | grep -q 'agent updated'
+          test ! -e /var/lib/vigrix/update
+          test "$(stat -c '%a %U' /usr/local/bin/vigrix-agent)" = '755 root'
+          sudo systemctl stop vigrix-agent
 
   windows:
     # The Windows checks are tested with fixtures everywhere; here they meet a
@@ -43,6 +86,10 @@ jobs:
         run: go test ./...
       - name: The events script on the real Security log (shows what it read, or why it skipped)
         run: go test -v -count=1 -run 'TestWindowsScript' ./internal/events/
+      - name: Defender finds the EICAR test file and the agent reports it
+        env:
+          VIGRIX_CI_EICAR: '1'
+        run: go test -v -count=1 -run 'TestDefenderEICAR' ./internal/events/
       - name: Build
         run: go build -o vigrix-agent.exe ./cmd/vigrix-agent
       - name: The checks on a real Windows Server
@@ -51,7 +98,7 @@ jobs:
           ./vigrix-agent.exe check | Set-Content check.json
           Get-Content check.json
           $r = Get-Content check.json -Raw | ConvertFrom-Json
-          if ($r.checks.Count -ne 12) { throw "expected 12 checks, got $($r.checks.Count)" }
+          if ($r.checks.Count -ne 13) { throw "expected 13 checks, got $($r.checks.Count)" }
           if ($r.software.Count -lt 1) { throw 'no software found' }
           # A script whose output the agent can't read is our bug, whatever the machine.
           $bad = @($r.checks | Where-Object { $_.detail -match 'PowerShell output|printed nothing|does not parse' })
@@ -104,8 +151,10 @@ jobs:
           import json
           r = json.load(open("check.json"))
           ids = [c["id"] for c in r["checks"]]
-          want = ["fw", "edr", "upd", "os", "ssh", "ports", "admins", "disk", "sip", "gatekeeper", "screenshare"]
+          want = ["fw", "edr", "upd", "os", "ssh", "ports", "admins", "disk", "diskspace", "sip", "gatekeeper", "screenshare"]
           assert ids == want, ids
+          space = next(c for c in r["checks"] if c["id"] == "diskspace")
+          assert space["status"] != "skipped", space
           # A tool whose output the agent can't read is our bug, whatever the machine.
           bad = [c for c in r["checks"] if any(w in c["detail"] for w in ("doesn't know", "did not answer", "not on this Mac"))]
           assert not bad, bad

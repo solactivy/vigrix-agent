@@ -16,7 +16,8 @@ type EnrollRequest struct {
 	Version   string `json:"version"`
 }
 
-// Config is everything the backend may change. No commands, no URLs.
+// Config is everything the backend may change. No commands, no URLs. (Besides
+// these intervals, the heartbeat may offer a newer version: HeartbeatResponse.Update.)
 type Config struct {
 	HeartbeatSeconds   int `json:"heartbeatSeconds"`
 	ChecksEveryMinutes int `json:"checksEveryMinutes"`
@@ -34,10 +35,30 @@ type EnrollResponse struct {
 type HeartbeatRequest struct {
 	Version string `json:"version"`
 	OSName  string `json:"osName,omitempty"`
+	// Update: whether this installation can update itself, and how the last try went (0.3.0+).
+	Update *UpdateStatus `json:"update,omitempty"`
+}
+
+// UpdateStatus: what Vigrix shows next to the device's automatic-update switch.
+type UpdateStatus struct {
+	Supported bool `json:"supported"`
+	// Reason: why not, when it can't (installed before 0.3.0, Docker, run by hand).
+	Reason string `json:"reason,omitempty"`
+	// FailedVersion / Error: the last try that did not work. The agent tries a version again after 6 hours.
+	FailedVersion string `json:"failedVersion,omitempty"`
+	Error         string `json:"error,omitempty"`
 }
 
 type HeartbeatResponse struct {
 	Config Config `json:"config"`
+	// Update: a newer release to install — only when automatic updates are on for this
+	// device. Just a version: the agent fetches it from its own repository's GitHub
+	// release and installs it only if the release key signed it (internal/update).
+	Update *UpdateOffer `json:"update,omitempty"`
+}
+
+type UpdateOffer struct {
+	Version string `json:"version"`
 }
 
 // Status of one check.
@@ -93,11 +114,27 @@ const (
 	Login        = "login"
 	AdminAdded   = "admin-added"
 	AdminRemoved = "admin-removed"
+	// Malware: the antivirus on the device found something (Microsoft
+	// Defender, ClamAV). One event per detection and look.
+	Malware = "malware"
+)
+
+// What the antivirus did about a detection.
+const (
+	ActionDetected    = "detected" // nothing yet, or nothing it reports
+	ActionQuarantined = "quarantined"
+	ActionRemoved     = "removed"
+	ActionCleaned     = "cleaned"
+	ActionBlocked     = "blocked"
+	ActionAllowed     = "allowed" // someone allowed it: it stays
+	ActionFailed      = "failed"  // it tried and could not
 )
 
 // Event is one thing that happened. Which fields are set depends on Type:
 // login-failed (Source, Count, Users, Service, At..Last), login (User,
-// Source, Service, Method), admin-added / admin-removed (User, Group).
+// Source, Service, Method), admin-added / admin-removed (User, Group),
+// malware (Product, Threat, Path, Action, Detection, Severity, User, Count:
+// how many files).
 type Event struct {
 	Type    string   `json:"type"`
 	At      string   `json:"at"`
@@ -109,6 +146,13 @@ type Event struct {
 	Users   []string `json:"users,omitempty"`
 	Method  string   `json:"method,omitempty"`
 	Group   string   `json:"group,omitempty"`
+	// malware
+	Product   string `json:"product,omitempty"`   // Microsoft Defender, ClamAV
+	Threat    string `json:"threat,omitempty"`    // the product's name for it
+	Path      string `json:"path,omitempty"`      // the file (the first, when several)
+	Action    string `json:"action,omitempty"`    // Action*
+	Detection string `json:"detection,omitempty"` // the product's id for this detection, when it has one
+	Severity  string `json:"severity,omitempty"`  // the product's own rating (Severe, High …)
 }
 
 // EventsRequest is POST /events: what happened since the last batch.
