@@ -87,7 +87,13 @@ func TestDefenderEICAR(t *testing.T) {
 	if !st.DefenderLearned {
 		t.Skip("no Defender Operational log here")
 	}
-	dir := t.TempDir()
+	// CI points this at a folder Defender doesn't exclude (the runner image excludes its drives).
+	dir := os.Getenv("VIGRIX_EICAR_DIR")
+	if dir == "" {
+		dir = t.TempDir()
+	} else if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	// In two halves, so that this source file is not itself a detection.
 	eicar := `X5O!P%@AP[4\PZX54(P^)7CC)7}$` + `EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*`
 	if err := os.WriteFile(filepath.Join(dir, "eicar.com"), []byte(eicar), 0o600); err != nil {
@@ -123,5 +129,10 @@ func TestDefenderEICAR(t *testing.T) {
 			"Get-WinEvent -LogName 'Microsoft-Windows-Windows Defender/Operational' -MaxEvents 15 | Select-Object Id,RecordId,TimeCreated | Format-Table -AutoSize")
 	out, _ := diag.CombinedOutput()
 	t.Logf("agent's Defender record now %d; Defender says:\n%s", st.Defender, out)
-	t.Fatal("Defender scanned the EICAR file, but the agent reported no detection")
+	found := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+		"if (Get-WinEvent -LogName 'Microsoft-Windows-Windows Defender/Operational' -FilterXPath '*[System[EventID=1116]]' -MaxEvents 1 -ErrorAction SilentlyContinue) { 'yes' }")
+	if b, _ := found.Output(); !strings.Contains(string(b), "yes") {
+		t.Skip("Defender itself logged no detection here (exclusions, or a scan that found nothing): nothing the agent could report")
+	}
+	t.Fatal("Defender logged a detection (1116), but the agent reported none")
 }

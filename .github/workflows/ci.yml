@@ -87,9 +87,16 @@ jobs:
       - name: The events script on the real Security log (shows what it read, or why it skipped)
         run: go test -v -count=1 -run 'TestWindowsScript' ./internal/events/
       - name: Defender finds the EICAR test file and the agent reports it
+        # The runner image excludes its drives from Defender: lift that on this throwaway VM.
+        shell: pwsh
         env:
           VIGRIX_CI_EICAR: '1'
-        run: go test -v -count=1 -run 'TestDefenderEICAR' ./internal/events/
+          VIGRIX_EICAR_DIR: 'C:\vigrix-eicar'
+        run: |
+          $ex = @((Get-MpPreference).ExclusionPath | Where-Object { $_ })
+          "Defender exclusions on this runner: $($ex -join ', ')"
+          if ($ex.Count) { Remove-MpPreference -ExclusionPath $ex }
+          go test -v -count=1 -run 'TestDefenderEICAR' ./internal/events/
       - name: Build
         run: go build -o vigrix-agent.exe ./cmd/vigrix-agent
       - name: The checks on a real Windows Server
