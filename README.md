@@ -140,6 +140,50 @@ Only `internal/fixes` can change the machine; a test fails if any other package 
 The list is mirrored in the backend (`FIX_ACTIONS`, `src/services/fixActions.ts`), whose steps are
 what a person approves: change both together.
 
+**The sandbox.** The systemd unit runs the agent read-only (`ProtectSystem=strict`: it may write
+`/etc/vigrix` and `/var/lib/vigrix` only), which fixes can't work in. `fixes on` writes the drop-in
+`/etc/systemd/system/vigrix-agent.service.d/50-fixes.conf` that lifts the sandbox and restarts the
+agent; `fixes off` removes it. The unit's `apply-update` (outside the sandbox, at every start)
+keeps the drop-in in step with the config, so an agent that had fixes on before 0.6.0 gets it too.
+While `/etc` is still read-only the agent tells Vigrix fixes are off, so none is offered.
+
+## Vigrix Access (Linux servers, off unless allowed on the server)
+
+From agent 0.6.0, people can reach this server through a WireGuard tunnel, via the Vigrix relay
+— no open port, and it works behind NAT. Plan: vigrix-backend `docs/access-plan.md`. Both must hold:
+
+- **On the server:** its administrator ran `sudo vigrix-agent access on [--ports 22,443]` (or
+  installed with `--access [--access-ports …]`). The ports (default 22) are chosen here only —
+  Vigrix can't widen them. `access off` takes the tunnel down at once; `access status` shows the
+  ports, the server's key, its tunnel address and every device Vigrix asked to let in, by name.
+- **In Vigrix:** a workspace admin gave the person access to this server (Pro plan and up).
+
+The key pair is made here (X25519, `crypto/ecdh`; `/var/lib/vigrix/access.key`, 0600) and only the
+public key goes to Vigrix. A person's key is made in their browser; Vigrix holds public keys only,
+and the relay none at all — it can't read what it forwards.
+
+The heartbeat answers the tunnel: the server's address, and each device's public key, address and
+relay endpoint — every value checked (`access.Check`: addresses only in `100.80.0.0/12`, keys 32
+bytes, endpoints `host:port`). No answer, or `access off`: the tunnel goes. `internal/access` sets
+it up with the kernel's WireGuard and `ip`, `wg` (wireguard-tools), `nft` — the firewall FIRST,
+then the interface `vigrix0`, its peers (`wg syncconf`, so connected people stay connected), its
+address and one /32 route per peer. Nothing is made persistent; after a reboot the first heartbeat
+sets it up again, and a removed interface or table is put back within a minute.
+
+The table `inet vigrix_access`: on `vigrix0`, a new connection may reach only the server's own
+tunnel address, on the chosen TCP ports (and ping); nothing is forwarded to or from the tunnel, and
+the server can't open connections to people's devices. Another firewall on the host may still drop
+the tunnel's traffic: `access status` names ufw or firewalld and the one rule to add. Each
+device's last handshake goes to Vigrix, which shows "connected" events.
+
+**The relay** (`cmd/vigrix-relay`, `internal/relay`, image `ghcr.io/solactivy/vigrix-relay`,
+`Dockerfile.relay`) is Vigrix-owned: it polls the backend's `GET /api/relay/v1/routes` (public keys
+and port pairs) and pairs each route's two UDP ports. It learns where a side is only from a
+handshake whose mac1 is right for the other side's key (BLAKE2s, `internal/relay/blake2s.go`) and
+forwards only from the address it learned. Env: `VIGRIX_SERVER`, `RELAY_SECRET` (the backend's
+`ACCESS_RELAY_SECRET`), `RELAY_PORTS` (the backend's `ACCESS_RELAY_PORTS`), `RELAY_BIND`,
+`RELAY_EVERY`. Run it with host networking.
+
 ## Automatic updates
 
 Off unless someone turns them on for the device in Vigrix (Agents → Updates, per device or for

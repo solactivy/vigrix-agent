@@ -15,17 +15,18 @@ make dist VERSION=0.1.0       # dist/: 6 binaries, SHA256SUMS, install.sh (Linux
 go test -tags e2e ./internal/agent/ -run E2E -v   # needs VIGRIX_E2E_SERVER + VIGRIX_E2E_TOKEN
 ```
 
-- **Read-only, except approved fixes.** No check writes, deletes, installs or
+- **Read-only, except approved fixes and Vigrix Access.** No check writes, deletes, installs or
   refreshes anything (apt is `-s`, dnf `-C`). No listening socket, no remote
   command: the backend may only change `protocol.Config` (intervals), offer a
   newer VERSION NUMBER when the device's automatic updates are on
   (`HeartbeatResponse.Update`), and offer an approved fix as an ID plus a fix
-  ACTION ID (`HeartbeatResponse.Fixes`). The server URL is fixed at
+  ACTION ID (`HeartbeatResponse.Fixes`), and the Access tunnel's peers
+  (`HeartbeatResponse.Access`). The server URL is fixed at
   enrollment (`config.CheckServer`: HTTPS only).
 - **Fixes** (`internal/fixes`, `internal/agent/fix.go`; plan: vigrix-backend
-  `docs/fix-pickup-plan.md`): the ONLY code that changes the machine, through
-  `host.Writer` (`guard_test.go` fails if another package names it; cmd makes
-  the one Writer via `fixes.NewKit`, never in the container). Applied only
+  `docs/fix-pickup-plan.md`): with `internal/access`, the ONLY code that
+  changes the machine, through `host.Writer` (`guard_test.go` fails if another
+  package names it; cmd makes the Writers, never in the container). Applied only
   when the device's own admin allowed it (`config.Fixes`, `vigrix-agent fixes
   on|off|status`, `install.sh --fixes`; read before every heartbeat, saved
   with `config.Update` so the agent never writes back an old consent), the
@@ -40,6 +41,23 @@ go test -tags e2e ./internal/agent/ -run E2E -v   # needs VIGRIX_E2E_SERVER + VI
   (`fixes.IDs`). The backend mirrors the actions in `FIX_ACTIONS`
   (`src/services/fixActions.ts`, steps shown before approval): change both
   together; tests pin the ids. Ships in agent 0.5.0.
+- **Vigrix Access** (`internal/access`, `internal/agent/access.go`,
+  `cmd/vigrix-agent/access.go`; plan: vigrix-backend `docs/access-plan.md`;
+  agent 0.6.0, Linux): the second user of `host.Writer` (guard_test allows
+  it). Only when this server's admin allowed it (`config.Access` +
+  `AccessPorts`, `vigrix-agent access on --ports`, `install.sh --access`);
+  the heartbeat's `access` answer (address, peers: key, /32, relay endpoint)
+  passes `access.Check` before anything runs; ports come ONLY from the
+  config. Firewall table `inet vigrix_access` first, then `vigrix0`
+  (`wg syncconf`), address, /32 routes; no answer ⇒ down. Key pair here
+  (`crypto/ecdh`), public key only to Vigrix; `uninstall` forgets it. The
+  relay (`cmd/vigrix-relay`, `internal/relay`, own BLAKE2s, image
+  `vigrix-relay` from release.yml) learns addresses only from mac1-checked
+  handshakes. **Sandbox:** the unit's `ProtectSystem=strict` blocks fixes —
+  `fixes on` writes the drop-in `50-fixes.conf` lifting it
+  (`cmd/vigrix-agent/sandbox.go`; `apply-update` keeps it in step at every
+  start); while `/etc` is read-only the agent reports fixes off
+  (`Kit.Ready`, `Writer.CanWrite`).
 - **Self-update** (`internal/update`, besides approved fixes the one thing it writes outside
   its own state): only from this repo's GitHub release, only a manifest
   signed by a key in `update/keys.go` (Ed25519; secret `AGENT_SIGNING_KEY`,

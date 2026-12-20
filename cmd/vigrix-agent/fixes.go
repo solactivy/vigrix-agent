@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -29,7 +30,7 @@ func fixKit(m agent.Machine) *fixes.Kit {
 // cmdFixes: the device's own administrator allows fixes, or not. Vigrix can
 // never change this: a fix runs only when it is on here AND active response
 // is on for the device in Vigrix AND a person approved that fix.
-func cmdFixes(args []string) error {
+func cmdFixes(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("say on, off or status: vigrix-agent fixes on|off|status")
 	}
@@ -59,10 +60,12 @@ func cmdFixes(args []string) error {
 		if _, err := config.Update(*cfgPath, func(c *config.Config) { c.Fixes, c.FixesOnly = true, list }); err != nil {
 			return err
 		}
+		sandboxForFixes(ctx, true)
 		fmt.Println("Fixes are allowed on this device.")
 		fmt.Println("The agent applies a fix only when a person approved it in Vigrix and active response is on")
 		fmt.Println("for this device there. It checks first, keeps a backup, and undoes a change that fails its check")
-		fmt.Println("or cuts the device off from Vigrix. Turn it off any time: sudo vigrix-agent fixes off")
+		fmt.Println("or cuts the device off from Vigrix. To apply fixes, the agent runs without its read-only sandbox.")
+		fmt.Println("Turn it off any time: sudo vigrix-agent fixes off")
 	case "off":
 		if *only != "" {
 			return errors.New("--only goes with on")
@@ -70,6 +73,7 @@ func cmdFixes(args []string) error {
 		if _, err := config.Update(*cfgPath, func(c *config.Config) { c.Fixes, c.FixesOnly = false, nil }); err != nil {
 			return err
 		}
+		sandboxForFixes(ctx, false)
 		fmt.Println("Fixes are off on this device: the agent changes nothing (from its next heartbeat, within a minute).")
 	case "status":
 	default:

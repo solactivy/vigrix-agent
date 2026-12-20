@@ -4,6 +4,7 @@
 //	vigrix-agent run [--container]
 //	vigrix-agent check [--container]    print what the agent would report, send nothing
 //	vigrix-agent fixes on [--only a,b] | off | status   allow approved fixes on this device (or not)
+//	vigrix-agent access on [--ports 22,443] | off | status   allow Vigrix Access to this server (Linux; or not)
 //	vigrix-agent uninstall              tell Vigrix and forget the device's secret
 //	vigrix-agent apply-update           Linux, the systemd unit's ExecStartPre: install a staged, signed update
 //	vigrix-agent version
@@ -61,7 +62,9 @@ func main() {
 	case "check":
 		err = cmdCheck(ctx, os.Args[2:])
 	case "fixes":
-		err = cmdFixes(os.Args[2:])
+		err = cmdFixes(ctx, os.Args[2:])
+	case "access":
+		err = cmdAccess(ctx, os.Args[2:])
 	case "uninstall":
 		err = cmdUninstall(ctx, os.Args[2:])
 	case "apply-update":
@@ -105,6 +108,9 @@ fixes only when you allow them here (vigrix-agent fixes on) and a person approve
   vigrix-agent run [--container]
   vigrix-agent check [--container]   print what would be reported; sends nothing
   vigrix-agent fixes on|off|status   allow fixes a person approved in Vigrix on this device (off by default)
+  vigrix-agent access on [--ports 22,443] | off | status
+                                     Linux servers: let people you give access in Vigrix reach these ports
+                                     through a WireGuard tunnel (off by default)
   vigrix-agent apply-update          (Linux, run by systemd) install a staged, signed update
   vigrix-agent uninstall
   vigrix-agent version
@@ -222,7 +228,8 @@ func cmdRun(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	a := &agent.Agent{Machine: m, Config: c, ConfigPath: *cfgPath, StatePath: agent.StatePathFor(*cfgPath), Updater: updater(*container), Fixes: fixKit(m)}
+	a := &agent.Agent{Machine: m, Config: c, ConfigPath: *cfgPath, StatePath: agent.StatePathFor(*cfgPath), Updater: updater(*container), Fixes: fixKit(m),
+		Access: accessTunnel(m, *cfgPath)}
 	return a.Run(ctx)
 }
 
@@ -275,6 +282,12 @@ func cmdUninstall(ctx context.Context, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	// No tunnel outlives the agent, and its key goes with it.
+	if t := accessTunnel(machine(false), *cfgPath); t != nil {
+		if err := t.Forget(ctx); err != nil {
+			slog.Warn("could not take the Vigrix Access tunnel down", "err", err)
+		}
+	}
 	if err := client.New(c.Server, c.Secret).Unenroll(ctx); err != nil && !errors.Is(err, client.ErrUnknownDevice) {
 		// Still forget the secret: the device stays in Vigrix until removed there.
 		slog.Warn("could not tell Vigrix — remove the device there by hand", "err", err)

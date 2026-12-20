@@ -62,3 +62,10 @@ func (k *Kit) Run(ctx context.Context, id string, b *Backup, persist func(), log
 func (k *Kit) Undo(ctx context.Context, id string, b *Backup, log *Log) error {
 	return Undo(ctx, Get(id), k.env(log), b)
 }
+
+// Ready: whether fixes can change this machine at all. No while the systemd
+// unit's read-only sandbox still holds /etc — `vigrix-agent fixes on` lifts it
+// (a drop-in), and the agent's next start picks that up.
+func (k *Kit) Ready() bool {
+	return k != nil && (k.family != "linux" || k.w.CanWrite("/etc"))
+}

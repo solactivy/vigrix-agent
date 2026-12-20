@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"os"
@@ -96,6 +97,19 @@ func cmdApplyUpdate() error {
 		slog.Error("the staged update was refused; the agent starts as it was", "err", err)
 	case v != "":
 		slog.Info("agent updated", "from", version.Version, "to", v)
+	}
+	// Outside the sandbox at every start: the sandbox follows the device's
+	// consent to fixes (an agent that had fixes on before 0.6.0 has no drop-in
+	// yet). systemd sees it from the next start; meanwhile the agent says
+	// fixes can't run.
+	if c, err := config.Load(config.DefaultPath); err == nil {
+		if changed, err := syncSandbox(c.Fixes); err != nil {
+			slog.Warn("could not change the service's sandbox for fixes", "err", err)
+		} else if changed {
+			if err := reloadUnit(context.Background(), false); err != nil {
+				slog.Warn("could not reload systemd", "err", err)
+			}
+		}
 	}
 	return nil
 }

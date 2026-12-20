@@ -19,7 +19,11 @@ type FakeWriter struct {
 	Effects map[string]Effect
 	// FailWrite: writing these paths fails.
 	FailWrite map[string]bool
+	// ReadOnly: CanWrite says no for these paths (a read-only sandbox).
+	ReadOnly map[string]bool
 }
+
+func (w *FakeWriter) CanWrite(path string) bool { return !w.ReadOnly[path] }
 
 type Effect struct {
 	Commands map[string]string

@@ -8,6 +8,7 @@ name: Release
 #     as a GitHub Release
 #   - build provenance for the binaries (verify: gh attestation verify <file> -R solactivy/vigrix-agent)
 #   - the Docker image ghcr.io/solactivy/vigrix-agent:X.Y.Z (and :latest)
+#   - the Vigrix Access relay's image ghcr.io/solactivy/vigrix-relay:X.Y.Z (and :latest)
 #
 # install.sh and install.ps1 must then be served from the Vigrix web app at
 # /agent/install.sh and /agent/install.ps1 (see README → Releasing). The repository must be public, or the downloads
@@ -27,6 +28,7 @@ env:
   # variable can override it.
   SERVER: ${{ vars.VIGRIX_SERVER || 'https://vigrix.kern.awagenta.ai' }}
   IMAGE: ghcr.io/${{ github.repository_owner }}/vigrix-agent
+  RELAY_IMAGE: ghcr.io/${{ github.repository_owner }}/vigrix-relay
 
 jobs:
   release:
@@ -93,3 +95,15 @@ jobs:
           tags: |
             ${{ env.IMAGE }}:${{ steps.v.outputs.version }}
             ${{ env.IMAGE }}:latest
+      - name: Relay image (Vigrix Access)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.relay
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ steps.v.outputs.version }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          tags: |
+            ${{ env.RELAY_IMAGE }}:${{ steps.v.outputs.version }}
+            ${{ env.RELAY_IMAGE }}:latest

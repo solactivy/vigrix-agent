@@ -1,7 +1,7 @@
 #!/bin/sh
 # Vigrix agent installer for Linux (systemd) and macOS (launchd), version @VERSION@.
 #
-#   curl -fsSL @SERVER@/agent/install.sh | sudo sh -s -- --token vgen_… [--kind server|workstation] [--fixes]
+#   curl -fsSL @SERVER@/agent/install.sh | sudo sh -s -- --token vgen_… [--kind server|workstation] [--fixes] [--access [--access-ports 22,443]]
 #   curl -fsSL @SERVER@/agent/install.sh | sudo sh -s -- --uninstall
 #
 # What it does, and nothing else:
@@ -15,6 +15,9 @@
 # and takes no commands. With --fixes it may also apply fixes a person
 # approved in Vigrix (only its own built-in fixes, never a command); turn
 # that off any time with: sudo vigrix-agent fixes off
+# With --access (Linux servers), people a workspace admin gives access reach
+# these TCP ports (default 22) through a WireGuard tunnel via the Vigrix relay;
+# it installs wireguard-tools and nftables if missing. Off: sudo vigrix-agent access off
 set -eu
 
 VERSION="@VERSION@"
@@ -32,6 +35,8 @@ TOKEN="${VIGRIX_TOKEN:-}"
 KIND=""
 UNINSTALL=0
 FIXES=0
+ACCESS=0
+ACCESS_PORTS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --token) TOKEN="${2:-}"; shift 2 ;;
@@ -45,8 +50,11 @@ while [ $# -gt 0 ]; do
       case "$1" in *=on) say "${1%%=*}: not in this agent version yet — ignored" ;; esac
       case "$1" in *=*) shift ;; *) shift 2 ;; esac ;;
     --fixes) FIXES=1; shift ;;
+    --access) ACCESS=1; shift ;;
+    --access-ports) ACCESS_PORTS="${2:-}"; shift 2 ;;
+    --access-ports=*) ACCESS_PORTS="${1#*=}"; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
-    -h|--help) sed -n '2,17p' "$0" 2>/dev/null || true; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0" 2>/dev/null || true; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
 done
@@ -145,6 +153,27 @@ fi
 if [ "$FIXES" = 1 ]; then
   "$BIN" fixes on >/dev/null
   say "fixes allowed on this device: only those a person approves in Vigrix, with active response on (off: sudo vigrix-agent fixes off)"
+fi
+if [ "$ACCESS" = 1 ]; then
+  if [ "$OS" != linux ]; then
+    say "--access: Vigrix Access runs on Linux servers only — skipped"
+  else
+    if ! command -v wg >/dev/null 2>&1 || ! command -v nft >/dev/null 2>&1; then
+      say "installing wireguard-tools and nftables for Vigrix Access"
+      if command -v apt-get >/dev/null 2>&1; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -q wireguard-tools nftables >/dev/null || say "could not install them with apt-get"
+      elif command -v dnf >/dev/null 2>&1; then
+        dnf install -y -q wireguard-tools nftables >/dev/null || say "could not install them with dnf"
+      elif command -v yum >/dev/null 2>&1; then
+        yum install -y -q wireguard-tools nftables >/dev/null || say "could not install them with yum"
+      fi
+    fi
+    if "$BIN" access on ${ACCESS_PORTS:+--ports "$ACCESS_PORTS"} >/dev/null; then
+      say "Vigrix Access allowed on this server (TCP ${ACCESS_PORTS:-22}): people a workspace admin gives access can reach it (off: sudo vigrix-agent access off)"
+    else
+      say "Vigrix Access could not be turned on — see above; the agent is installed anyway"
+    fi
+  fi
 fi
 
 if [ "$OS" = darwin ]; then

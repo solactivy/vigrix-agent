@@ -27,6 +27,9 @@ type Writer interface {
 	// directories only, fixed environment, output capped) but with its own
 	// time limit: installing updates takes longer than reading a setting.
 	Change(ctx context.Context, timeout time.Duration, name string, args ...string) ([]byte, error)
+	// CanWrite: whether path may be changed here at all. No under the systemd
+	// unit's read-only sandbox (ProtectSystem=strict) — fixes then can't work.
+	CanWrite(path string) bool
 }
 
 // NewWriter: a Writer for this machine. Never in the container: the Docker
@@ -64,6 +67,8 @@ func (realWriter) WriteFile(path string, data []byte, perm fs.FileMode) error {
 	}
 	return os.Rename(tmp.Name(), path)
 }
+
+func (realWriter) CanWrite(path string) bool { return writable(path) }
 
 func (realWriter) Remove(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {

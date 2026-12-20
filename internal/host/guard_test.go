@@ -9,11 +9,12 @@ import (
 	"testing"
 )
 
-// Only the fix actions change the machine. Any other package that names the
-// Writer — or makes one — fails here, so a check can't write even by mistake.
-// cmd/vigrix-agent may make the one Writer and hand it to internal/fixes.
-func TestOnlyFixesWrite(t *testing.T) {
-	allowed := map[string]bool{"internal/host": true, "internal/fixes": true, "cmd/vigrix-agent": true}
+// Only the fix actions and Vigrix Access change the machine. Any other
+// package that names the Writer — or makes one — fails here, so a check can't
+// write even by mistake. cmd/vigrix-agent may make Writers and hand them to
+// internal/fixes and internal/access.
+func TestOnlyFixesAndAccessWrite(t *testing.T) {
+	allowed := map[string]bool{"internal/host": true, "internal/fixes": true, "internal/access": true, "cmd/vigrix-agent": true}
 	uses := regexp.MustCompile(`\bhost\.(Writer|NewWriter|FakeWriter)\b`)
 	root := filepath.Join("..", "..")
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -35,7 +36,7 @@ func TestOnlyFixesWrite(t *testing.T) {
 			return err
 		}
 		if m := uses.Find(b); m != nil {
-			t.Errorf("%s uses %s: only internal/fixes may change the machine", p, m)
+			t.Errorf("%s uses %s: only internal/fixes and internal/access may change the machine", p, m)
 		}
 		return nil
 	})

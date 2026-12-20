@@ -56,3 +56,6 @@ const createNoWindow = 0x08000000
 func prepare(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
 }
+
+// writable: Windows has no read-only sandbox for the agent.
+func writable(string) bool { return true }

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/solactivy/vigrix-agent/internal/access"
 	"github.com/solactivy/vigrix-agent/internal/checks"
 	"github.com/solactivy/vigrix-agent/internal/client"
 	"github.com/solactivy/vigrix-agent/internal/config"
@@ -181,13 +182,18 @@ type Agent struct {
 	Updater *Updater
 	// Fixes: how this installation applies approved fixes (fix.go); nil: it never does (the Docker image).
 	Fixes *fixes.Kit
+	// Access: this installation's Vigrix Access tunnel (access.go); nil: it
+	// never has one (not Linux, or the Docker image).
+	Access *access.Tunnel
 
 	osName string
+	// sandboxSaid: the "fixes allowed, but sandboxed" warning was logged.
+	sandboxSaid bool
 }
 
-// heartbeatRequest: "still here", and what Vigrix needs to know about updates and fixes.
-func (a *Agent) heartbeatRequest(st *State) protocol.HeartbeatRequest {
-	return protocol.HeartbeatRequest{Version: version.Version, OSName: a.osName, Update: a.updateStatus(st), Fixes: a.fixesStatus()}
+// heartbeatRequest: "still here", and what Vigrix needs to know about updates, fixes and Access.
+func (a *Agent) heartbeatRequest(ctx context.Context, st *State) protocol.HeartbeatRequest {
+	return protocol.HeartbeatRequest{Version: version.Version, OSName: a.osName, Update: a.updateStatus(st), Fixes: a.fixesStatus(), Access: a.accessStatus(ctx)}
 }
 
 // ErrUpdated: a newer version is in place (or staged for the next start): the
@@ -326,7 +332,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	if !sleep(ctx, time.Duration(rand.Int64N(int64(startJitter)+1))) {
 		return nil
 	}
-	slog.Info("agent running", "version", version.Version, "device", a.Config.DeviceID, "server", a.Config.Server, "fixes", a.Config.Fixes && a.Fixes != nil)
+	slog.Info("agent running", "version", version.Version, "device", a.Config.DeviceID, "server", a.Config.Server, "fixes", a.Config.Fixes && a.Fixes != nil, "access", a.Config.Access && a.Access != nil)
 	// A fix it was working on when it stopped: undo or confirm, and report (fix.go).
 	if st.Fix != nil {
 		if err := a.fixTurn(ctx, cl, st, nil); err != nil {
@@ -341,7 +347,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		now := time.Now()
 		if !now.Before(nextHeartbeat) {
 			a.refreshConsent()
-			res, err := cl.Heartbeat(ctx, a.heartbeatRequest(st))
+			res, err := cl.Heartbeat(ctx, a.heartbeatRequest(ctx, st))
 			if errors.Is(err, client.ErrUnknownDevice) {
 				return err
 			}
@@ -355,6 +361,7 @@ func (a *Agent) Run(ctx context.Context) error {
 						slog.Warn("could not store the new settings", "err", err)
 					}
 				}
+				a.accessTurn(ctx, res.Access)
 				// A fix first: an update restarts the agent.
 				if err := a.fixTurn(ctx, cl, st, res.Fixes); err != nil {
 					return err

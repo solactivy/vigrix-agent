@@ -44,6 +44,15 @@ func (a *Agent) fixesStatus() *protocol.FixesStatus {
 		return s
 	}
 	s.Enabled = a.Config.Fixes
+	if s.Enabled && !a.Fixes.Ready() {
+		// Allowed here, but the service can't write /etc yet: say no, so Vigrix offers nothing that must fail.
+		s.Enabled = false
+		if !a.sandboxSaid {
+			slog.Warn("fixes are allowed on this device, but the service still runs in its read-only sandbox: " +
+				"run `sudo vigrix-agent fixes on` once more (it restarts the agent without it)")
+			a.sandboxSaid = true
+		}
+	}
 	for _, id := range a.Fixes.IDs() {
 		if len(a.Config.FixesOnly) == 0 || a.Config.FixAllowed(id) {
 			s.Actions = append(s.Actions, id)
@@ -52,11 +61,12 @@ func (a *Agent) fixesStatus() *protocol.FixesStatus {
 	return s
 }
 
-// refreshConsent: `vigrix-agent fixes on|off` writes the config file; the
-// running agent reads the consent from it before every heartbeat.
+// refreshConsent: `vigrix-agent fixes on|off` and `access on|off` write the
+// config file; the running agent reads the consent from it before every heartbeat.
 func (a *Agent) refreshConsent() {
 	if c, err := config.Load(a.ConfigPath); err == nil {
 		a.Config.Fixes, a.Config.FixesOnly = c.Fixes, c.FixesOnly
+		a.Config.Access, a.Config.AccessPorts = c.Access, c.AccessPorts
 	}
 }
 
@@ -133,7 +143,7 @@ func (a *Agent) confirmFix(ctx context.Context, cl *client.Client, st *State) er
 	run := st.Fix
 	log := &fixes.Log{Lines: run.Log}
 	for {
-		_, err := cl.Heartbeat(ctx, a.heartbeatRequest(st))
+		_, err := cl.Heartbeat(ctx, a.heartbeatRequest(ctx, st))
 		if err == nil {
 			log.Add("Vigrix still reachable after the change")
 			run.Log, run.Phase = log.Lines, phaseReporting

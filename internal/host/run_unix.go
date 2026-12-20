@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"syscall"
 )
 
 // binDirs: where commands are looked up, root-owned system directories only.
@@ -37,3 +38,7 @@ func commandEnv() []string {
 }
 
 func prepare(*exec.Cmd) {}
+
+// writable: access(2) with W_OK — for root, no only on a read-only mount
+// (the systemd unit's ProtectSystem=strict, or a read-only file system).
+func writable(path string) bool { return syscall.Access(path, 2) == nil }

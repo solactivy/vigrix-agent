@@ -40,6 +40,27 @@ type HeartbeatRequest struct {
 	// Fixes: whether this device's own administrator allowed fixes, and the
 	// fix actions this build knows (0.5.0+). Always sent: false + [] means none.
 	Fixes *FixesStatus `json:"fixes,omitempty"`
+	// Access: Vigrix Access on this server (0.6.0+, Linux): allowed here or
+	// not, the ports, the public key, what went wrong and who connected.
+	Access *AccessStatus `json:"access,omitempty"`
+}
+
+// AccessStatus: what Vigrix needs to know about the tunnel. Ports and
+// Handshakes are never nil.
+type AccessStatus struct {
+	Enabled bool `json:"enabled"`
+	// Ports: the TCP ports the tunnel reaches — chosen on this server only.
+	Ports []int `json:"ports"`
+	// PublicKey: the server's WireGuard public key; the private key stays here.
+	PublicKey  string            `json:"publicKey,omitempty"`
+	Error      string            `json:"error,omitempty"`
+	Handshakes []AccessHandshake `json:"handshakes"`
+}
+
+// AccessHandshake: a person's device (by its public key) and its last handshake (RFC 3339).
+type AccessHandshake struct {
+	PublicKey string `json:"publicKey"`
+	At        string `json:"at"`
 }
 
 // FixesStatus: what Vigrix needs before it offers a fix. Actions is never nil.
@@ -68,6 +89,28 @@ type HeartbeatResponse struct {
 	// allowed fixes and Vigrix's active response is on. Just ids: the agent
 	// runs only actions compiled into it (internal/fixes), never a command.
 	Fixes []FixOffer `json:"fixes,omitempty"`
+	// Access: the tunnel this server should have — only when its
+	// administrator allowed Access here. Absent: no tunnel (the agent takes it
+	// down). Public keys, addresses and relay endpoints only, each checked
+	// (access.Check); the ports come from this server's config, never from here.
+	Access *AccessOffer `json:"access,omitempty"`
+}
+
+// AccessOffer: the server's own tunnel address and the people's devices that may connect.
+type AccessOffer struct {
+	Address string       `json:"address"`
+	Peers   []AccessPeer `json:"peers"`
+}
+
+// AccessPeer: one person's device.
+type AccessPeer struct {
+	// Name: whose device, in words ("Andreas (MacBook)") — only shown by `access status`.
+	Name      string `json:"name,omitempty"`
+	PublicKey string `json:"publicKey"`
+	// Address: the device's tunnel address (one /32).
+	Address string `json:"address"`
+	// Endpoint: host:port on the Vigrix relay, paired with this device.
+	Endpoint string `json:"endpoint"`
 }
 
 // FixOffer: the fix's id in Vigrix, and which of the agent's own actions it is.

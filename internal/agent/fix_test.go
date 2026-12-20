@@ -250,3 +250,18 @@ func TestFixesStatusAndConsent(t *testing.T) {
 		t.Fatalf("no kit: %+v", s)
 	}
 }
+
+// Allowed on the device, but the service still runs in its read-only sandbox
+// (fixes turned on before 0.6.0): the agent says no, so Vigrix offers nothing that must fail.
+func TestFixesNotWhileSandboxed(t *testing.T) {
+	v := newVigrix(t)
+	a, _, w := sshDevice(t, v)
+	w.ReadOnly = map[string]bool{"/etc": true}
+	if s := a.fixesStatus(); s.Enabled {
+		t.Fatalf("sandboxed, yet: %+v", s)
+	}
+	w.ReadOnly = nil
+	if s := a.fixesStatus(); !s.Enabled {
+		t.Fatalf("sandbox lifted, yet: %+v", s)
+	}
+}

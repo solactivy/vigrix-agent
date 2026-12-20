@@ -1,0 +1,23 @@
+# The Vigrix Access relay (cmd/vigrix-relay). Vigrix-owned infrastructure:
+# forwards people's WireGuard packets to their servers; holds no keys.
+# Host networking, so the UDP port range needs no per-port mapping:
+#
+#   docker run -d --name vigrix-relay --restart unless-stopped --network host \
+#     -e VIGRIX_SERVER=https://vigrix.kern.awagenta.ai -e RELAY_SECRET=… -e RELAY_PORTS=41000-41999 \
+#     ghcr.io/solactivy/vigrix-relay:<version>
+FROM --platform=$BUILDPLATFORM golang:1.27 AS build
+WORKDIR /src
+COPY . .
+ARG VERSION=0.0.0
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath \
+      -ldflags "-s -w -X github.com/solactivy/vigrix-agent/internal/version.Version=${VERSION}" \
+      -o /out/vigrix-relay ./cmd/vigrix-relay
+
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /out/vigrix-relay /vigrix-relay
+LABEL org.opencontainers.image.source=https://github.com/solactivy/vigrix-agent \
+      org.opencontainers.image.description="Vigrix Access relay: forwards WireGuard packets it can't read"
+USER 65534:65534
+ENTRYPOINT ["/vigrix-relay"]

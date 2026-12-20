@@ -36,6 +36,11 @@ type Config struct {
 	Fixes bool `json:"fixes,omitempty"`
 	// FixesOnly: if set, only these fix actions (`fixes on --only a,b`).
 	FixesOnly []string `json:"fixesOnly,omitempty"`
+	// Access: this server's administrator allowed Vigrix Access (`vigrix-agent
+	// access on`), for these TCP ports. Set only here — Vigrix can't turn it
+	// on or widen the ports.
+	Access      bool  `json:"access,omitempty"`
+	AccessPorts []int `json:"accessPorts,omitempty"`
 }
 
 // FixAllowed: whether this device's administrator allows the fix action id.
