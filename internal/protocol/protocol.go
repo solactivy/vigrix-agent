@@ -168,7 +168,7 @@ type ChecksRequest struct {
 	Listening []ListeningPort `json:"listening"`
 	// System: disks, memory and uptime, for the device's System tab (0.4.0+).
 	System *SystemInfo `json:"system,omitempty"`
-	// Containers: the running Docker containers on this host (0.6.0+, Linux).
+	// Containers: the running Docker containers on this host (0.5.0+, Linux).
 	// Absent (nil): the agent could not look (no Docker, or the container
 	// image) — Vigrix keeps what it knew. An empty list: Docker runs nothing,
 	// so every container Vigrix knew on this host has stopped.

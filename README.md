@@ -38,7 +38,7 @@ become findings there, with fix steps.
 | `disk` Disk encryption | the root file system isn't on dm-crypt (LUKS), on a workstation | Warning on servers |
 | `diskspace` Free disk space | a local file system has under 5 % **and** under 20 GB free, nothing at all, or under 5 % of its inodes | Under 10 % and under 50 GB is a warning. Every disk file system once (ext4, xfs, btrfs, ZFS pools …), from `/proc/1/mountinfo` and `statfs`; not tmpfs, snaps, containers' layers, network shares or the EFI partition. Works in the container too |
 | `boot` Secure Boot | off, on a workstation | Doesn't apply without UEFI |
-| `docker` Container privileges | a running container is `--privileged`, has the Docker socket mounted, or uses the host network | From 0.6.0. Reads Docker's API socket with GET only — never the `docker` CLI, never a change. Skipped without Docker, and in the agent's own container |
+| `docker` Container privileges | a running container is `--privileged`, has the Docker socket mounted, or uses the host network | From 0.5.0. Reads Docker's API socket with GET only — never the `docker` CLI, never a change. Skipped without Docker, and in the agent's own container |
 
 ### Windows (10, 11, Server 2016 and newer)
 

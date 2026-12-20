@@ -91,7 +91,7 @@ go test -tags e2e ./internal/agent/ -run E2E -v   # needs VIGRIX_E2E_SERVER + VI
   Docker runs nothing (Vigrix marks them stopped). Each container carries its
   ports (published first, each once) and Compose project; the backend makes
   them container assets and raises `r-container-priv` when one starts with
-  host-level power (agent 0.6.0).
+  host-level power (agent 0.5.0).
 - **Events** (`internal/events`, every `eventsEverySeconds`): sshd sign-ins
   (journald cursor, else the auth log by offset), the Windows Security log by
   record id (ONE PowerShell run per look, which also reads Administrators and
