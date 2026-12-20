@@ -116,5 +116,12 @@ func TestDefenderEICAR(t *testing.T) {
 		}
 		time.Sleep(5 * time.Second)
 	}
+	// What Defender itself says, to tell "it found nothing" from "we didn't read it".
+	diag := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+		"Get-MpComputerStatus | Select-Object AMRunningMode,AntivirusEnabled,RealTimeProtectionEnabled,AntivirusSignatureVersion | Format-List; "+
+			"Get-MpThreatDetection | Select-Object ThreatID,InitialDetectionTime,ActionSuccess,Resources | Format-List; "+
+			"Get-WinEvent -LogName 'Microsoft-Windows-Windows Defender/Operational' -MaxEvents 15 | Select-Object Id,RecordId,TimeCreated | Format-Table -AutoSize")
+	out, _ := diag.CombinedOutput()
+	t.Logf("agent's Defender record now %d; Defender says:\n%s", st.Defender, out)
 	t.Fatal("Defender scanned the EICAR file, but the agent reported no detection")
 }
